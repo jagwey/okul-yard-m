@@ -239,3 +239,42 @@ class NotebookSyncResult(BaseModel):
     notebook_url: str
     uploaded_sources: list[dict[str, str]] = Field(default_factory=list)
     recommended_prompt: str
+
+
+class ScheduleSlot(BaseModel):
+    """Haftalık ders programındaki tek bir ders oturumu."""
+
+    day_of_week: int = Field(ge=0, le=6, description="0=Pazartesi .. 6=Pazar")
+    course_name: str
+    start_time: str = "09:00"
+    end_time: str = "11:00"
+    notebook_hint: str | None = None
+
+
+class ScheduleDecision(BaseModel):
+    """Günlük otomatik çalışma tetikleme kararı."""
+
+    target_date: str
+    should_run: bool
+    courses_today: list[str] = Field(default_factory=list)
+    recommended_run_time: str = "17:30"
+    reason: str
+
+
+class TelegramDeliveryResult(BaseModel):
+    """Telegram bildirim gönderim sonucu."""
+
+    ok: bool
+    chat_id: str
+    messages_sent: int = 0
+    attachments_sent: int = 0
+    detail: str = ""
+
+
+class DriveSyncResult(BaseModel):
+    """Google Drive senkronizasyon ve eski dosya arşivleme sonucu."""
+
+    course_folder: str
+    uploaded_files: list[str] = Field(default_factory=list)
+    archived_files: list[str] = Field(default_factory=list)
+
