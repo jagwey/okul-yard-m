@@ -26,6 +26,13 @@ class _NoopShareBridge extends ShareAndSafBridge {
       const <String>[];
 
   @override
+  Future<List<SafScannedFile>> scanSafDirectoryEntries(
+    String treeUri, {
+    String? keyword,
+  }) async =>
+      const <SafScannedFile>[];
+
+  @override
   Future<String?> saveTempFile(String filename, String bytesBase64) async =>
       null;
 
@@ -39,6 +46,18 @@ class _NoopShareBridge extends ShareAndSafBridge {
 
   @override
   Future<void> syncNativeAutomations(List<NoteAutomationRule> rules) async {}
+
+  @override
+  Future<bool> requestNotificationPermission() async => true;
+
+  @override
+  Future<bool> canScheduleExactAlarms() async => true;
+
+  @override
+  Future<void> openExactAlarmSettings() async {}
+
+  @override
+  void setOnWorkspaceUpdatedFromBackground(VoidCallback? listener) {}
 
   @override
   Future<void> shareText(String text, {String subject = 'StudySync'}) async {}

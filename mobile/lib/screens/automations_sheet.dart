@@ -113,17 +113,21 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
     }
 
     final rule = AutomationCommandParser.parse(text);
-    await widget.bridge.requestNotificationPermission();
     await widget.store.upsertAutomation(rule);
     await _syncAndNotify();
-    final exact = await widget.bridge.canScheduleExactAlarms();
     _commandCtrl.clear();
     if (mounted) {
       setState(() {
-        _canScheduleExactAlarms = exact;
         _statusIsError = false;
         _statusMessage =
             '${rule.name} (${rule.scheduleLabel}) otomasyonu kaydedildi.';
+      });
+    }
+    await widget.bridge.requestNotificationPermission();
+    final exact = await widget.bridge.canScheduleExactAlarms();
+    if (mounted) {
+      setState(() {
+        _canScheduleExactAlarms = exact;
       });
     }
   }
@@ -153,18 +157,22 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
       enabled: true,
     );
 
-    await widget.bridge.requestNotificationPermission();
     await widget.store.upsertAutomation(rule);
     await _syncAndNotify();
-    final exact = await widget.bridge.canScheduleExactAlarms();
     _keywordCtrl.clear();
     _nameCtrl.clear();
     if (mounted) {
       setState(() {
-        _canScheduleExactAlarms = exact;
         _showManualForm = false;
         _statusIsError = false;
         _statusMessage = '${rule.name} (${rule.scheduleLabel}) eklendi.';
+      });
+    }
+    await widget.bridge.requestNotificationPermission();
+    final exact = await widget.bridge.canScheduleExactAlarms();
+    if (mounted) {
+      setState(() {
+        _canScheduleExactAlarms = exact;
       });
     }
   }
