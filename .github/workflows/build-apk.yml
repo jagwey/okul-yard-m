@@ -3,9 +3,13 @@ name: Build StudySync Tablet APK
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-android-apk:
@@ -49,3 +53,39 @@ jobs:
           name: StudySync-Tablet-APK
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          APK_NAME="StudySync-Tablet-${TAG_NAME}.apk"
+          cp mobile/build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
+
+          cat <<'EOF' > /tmp/release_notes.md
+          ### StudySync Tablet — Sunucusuz Android Tablet Sürümü
+
+          Doğrudan Android tablet üzerinde PC veya arka uç sunucusu olmadan çalışan standalone `.apk` sürümüdür (`minSdk 26`).
+
+          #### Öne Çıkan Özellikler
+          - **Editorial Academic Paper Arayüzü:** Warm Paper (`#F7F5F0`) & Warm Charcoal (`#141413`) okuma tuvali, `>= 760dp` tabletler için `NavigationRail` ve Split-View düzeni.
+          - **Sunucusuz Yerleşik Kotlin Not Motoru:** `.nsa` (Noteshelf), `.pdf` (`PdfRenderer`) ve `.goodnotes` dosyalarını tablet içinde ayrıştırır; 4 renkli HSV anlamsal mürekkep kümelemesi (Yeşil Ödev, Kırmızı Anlaşılmayan, Sarı Sınavda Çıkar, Mavi Formül) ve Kayan İkili Diff uygular.
+          - **Doğrudan AI & NotebookLM Akışları:** Ücretsiz Google AI Studio (Gemini API), resmi Google NotebookLM API (`notebook.googleapis.com/v1`) + WebView (`Panoyu Aktar`) ve API anahtarsız yapıştır-ayrıştır ayrıştırıcısı.
+          - **On-Device LMS & Vize/Final Sınav Stüdyosu:** 7 Türkiye üniversitesi ön tanımlı WebView girişi & `401` oturum kurtarma, işaretlenebilir teslim takvimi ve cihaz içi matematik doğrulamalı deneme sınavı.
+          - **Güvenlik, Çevrimdışı TTS & Opsiyonel PC MCP:** Android Keystore AES-256-GCM anahtar kasası, Türkçe çevrimdışı sesli özet (`tr-TR`) ve opsiyonel 8 araçlık Antigravity MCP sunucusu (`studysync mcp`).
+
+          #### Kurulum
+          Yukarıdaki `.apk` dosyasını Android tabletinize indirip doğrudan kurabilirsiniz.
+          EOF
+
+          sed -i 's/^          //' /tmp/release_notes.md
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "${APK_NAME}" --clobber
+          else
+            gh release create "${TAG_NAME}" "${APK_NAME}" \
+              --title "StudySync Tablet ${TAG_NAME}" \
+              --notes-file /tmp/release_notes.md
+          fi
