@@ -1,0 +1,18 @@
+{
+  "university_id": "iu_aksis",
+  "university_name": "İstanbul Üniversitesi (AKSİS / Portal)",
+  "adapter": "generic",
+  "base_url": "https://aksis.istanbul.edu.tr",
+  "auth_mode": "webview_cookie",
+  "lookback_hours": 48,
+  "endpoints": {
+    "announcements": "/announcements",
+    "resources": "/resources",
+    "login": "/Account/LogOn"
+  },
+  "selectors": {
+    "announcement_class": "announcement-item",
+    "announcement_title_tag": "h3",
+    "resource_extensions": ".pdf,.pptx,.docx,.zip"
+  }
+}

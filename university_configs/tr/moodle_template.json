@@ -1,0 +1,16 @@
+{
+  "university_id": "moodle_template",
+  "university_name": "Genel Moodle Şablonu (Üniversite URL'nize göre uyarlayın)",
+  "adapter": "moodle",
+  "base_url": "https://lms.example.edu.tr",
+  "auth_mode": "token",
+  "lookback_hours": 48,
+  "endpoints": {
+    "rest": "/webservice/rest/server.php",
+    "login": "/login/index.php"
+  },
+  "selectors": {
+    "announcement_class": "forumpost",
+    "resource_extensions": ".pdf,.pptx,.docx"
+  }
+}

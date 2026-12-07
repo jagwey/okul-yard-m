@@ -1,0 +1,15 @@
+{
+  "university_id": "iku_cats",
+  "university_name": "İstanbul Kültür Üniversitesi (CATS / Sakai)",
+  "adapter": "sakai",
+  "base_url": "https://cats.iku.edu.tr",
+  "auth_mode": "webview_cookie",
+  "lookback_hours": 48,
+  "endpoints": {
+    "sites": "/direct/site.json",
+    "announcements": "/direct/announcement/user.json",
+    "content": "/direct/content/site/{site_id}.json",
+    "login": "/portal/login"
+  },
+  "selectors": {}
+}
