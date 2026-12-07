@@ -12,6 +12,7 @@ license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.0",
     "fastapi>=0.110",
+    "python-multipart>=0.0.9",
     "uvicorn>=0.29",
     "click>=8.1",
     "pillow>=10.0",
