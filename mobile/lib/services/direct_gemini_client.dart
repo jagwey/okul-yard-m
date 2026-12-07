@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../models/studysync_models.dart';
@@ -111,7 +112,12 @@ class DirectGeminiClient {
     HttpResponseData resp = const HttpResponseData(statusCode: 0, body: '');
     for (final String modelCandidate in candidatesToTry) {
       activeModel = modelCandidate;
-      resp = await sendForModel(modelCandidate);
+      try {
+        resp = await sendForModel(modelCandidate);
+      } on TimeoutException {
+        if (modelCandidate == candidatesToTry.last) rethrow;
+        continue;
+      }
       if (resp.statusCode < 400) break;
       if (resp.statusCode != 404 &&
           resp.statusCode != 429 &&

@@ -85,8 +85,8 @@ jobs:
 
           Doğrudan Android tablet üzerinde PC veya arka uç sunucusu olmadan çalışan standalone `.apk` sürümüdür (`minSdk 26`).
 
-          #### Yenilikler (v1.2.2)
-          - **Türkçe UTF-8 HTTP POST Düzeltmesi:** `defaultDartIoHttpExecutor` artık JSON gövdelerini UTF-8 baytları olarak yazar; Türkçe karakter içeren Gemini özetleme ve NotebookLM isteklerinde oluşan `Contains invalid characters` hatası giderildi.
+          #### Yenilikler (v1.2.3)
+          - **HTTP Framing & UTF-8 POST + Timeout Yedekleme:** `defaultDartIoHttpExecutor` artık sabit uzunluk (`req.contentLength`) + UTF-8 gövde gönderimiyle chunked çakışmasını engeller; Gemini zaman aşımlarında otomatik `gemini-3.5-flash` / `lite` modeline geçer.
           - **AGP 9 / R8 Başlatma Düzeltmesi:** Release derlemesinde `WorkDatabase_Impl`, `WorkManager` ve arka plan worker sınıfları `proguard-rules.pro` ile korundu.
           - **Güvenilir Arka Plan Otomasyonu (WorkManager):** Uygulama kapalıyken bile SAF klasörleri, Google Drive Auto-Backup (özyinelemeli tarama + otomatik OAuth token yenileme), Gemini özetleme ve NotebookLM gönderimi tam çalışır.
           - **Kesin Alarmlar & Çalışma Zamanı Bildirimi:** `SCHEDULE_EXACT_ALARM` desteği, `BOOT_COMPLETED` / saat / saat dilimi değişiminde otomatik yeniden zamanlama ve Android 13+ bildirim izni akışı.

@@ -65,7 +65,7 @@ Future<HttpResponseData> defaultDartIoHttpExecutor(
     headers.forEach((String k, String v) => req.headers.set(k, v));
     if (body != null) {
       final bodyBytes = utf8.encode(body);
-      req.headers.contentLength = bodyBytes.length;
+      req.contentLength = bodyBytes.length;
       req.add(bodyBytes);
     }
     final resp = await req.close().timeout(const Duration(seconds: 90));

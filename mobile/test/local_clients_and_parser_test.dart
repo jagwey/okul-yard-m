@@ -588,7 +588,12 @@ det(A - lambda I) = 0
         () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       var receivedBody = '';
+      String? receivedTransferEncoding;
+      int receivedContentLength = -1;
       server.listen((HttpRequest request) async {
+        receivedTransferEncoding =
+            request.headers.value(HttpHeaders.transferEncodingHeader);
+        receivedContentLength = request.headers.contentLength;
         receivedBody = await const Utf8Decoder().bind(request).join();
         final replyBytes = utf8.encode(
           '{"ok":true,"echo":"Özet tamamlandı: ğŞıİöüç"}',
@@ -607,6 +612,8 @@ det(A - lambda I) = 0
           <String, String>{'Content-Type': 'application/json'},
           payload,
         );
+        expect(receivedTransferEncoding, isNull);
+        expect(receivedContentLength, utf8.encode(payload).length);
         expect(receivedBody, payload);
         expect(resp.statusCode, 200);
         expect(resp.body, contains('Özet tamamlandı: ğŞıİöüç'));
