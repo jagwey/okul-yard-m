@@ -1,0 +1,16 @@
+{
+  "university_id": "boun_moodle",
+  "university_name": "Boğaziçi Üniversitesi (BOUN Moodle)",
+  "adapter": "moodle",
+  "base_url": "https://moodle.boun.edu.tr",
+  "auth_mode": "webview_cookie",
+  "lookback_hours": 48,
+  "endpoints": {
+    "rest": "/webservice/rest/server.php",
+    "login": "/login/index.php"
+  },
+  "selectors": {
+    "announcement_class": "forumpost",
+    "resource_extensions": ".pdf,.pptx,.docx,.zip"
+  }
+}

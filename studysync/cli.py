@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import click
@@ -9,10 +11,27 @@ import click
 from studysync.ai.notebooklm import GeminiNotebookClient
 from studysync.ai.student_pack import StudentGeminiPackProvider
 from studysync.config import StudySyncConfig
+from studysync.engine.audio_align import AudioStrokeAligner, parse_srt
 from studysync.engine.diff import DiffEngine
+from studysync.engine.exam_engine import ExamEngine
 from studysync.engine.pipeline import StudySyncPipeline
+from studysync.engine.syllabus import SyllabusTracker
+from studysync.integrations.schedule import (
+    evaluate_day,
+    load_schedule_json,
+    parse_schedule_ics,
+)
+from studysync.integrations.telegram import TelegramNotifier
 from studysync.lms_adapters import list_bundled_universities
-from studysync.models import SemanticRole
+from studysync.models import (
+    LmsSnapshot,
+    MockExam,
+    SemanticRole,
+    StudentAnswer,
+    StudyBundle,
+    SyllabusTopic,
+)
+from studysync.outputs.audio_briefing import AudioBriefingGenerator
 from studysync.parsers import parse_note_file
 
 
@@ -201,6 +220,157 @@ def cmd_run(
         click.echo(f"  - {key}: {path_str}")
 
 
+@cli.command("exam-gen")
+@click.argument("bundle_json", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--type",
+    "exam_type",
+    type=click.Choice(["midterm", "final", "quiz"], case_sensitive=False),
+    default="midterm",
+    help="Sınav türü",
+)
+@click.option("--out", "out_file", default="mock_exam.json", type=click.Path(path_type=Path))
+def cmd_exam_gen(bundle_json: Path, exam_type: str, out_file: Path) -> None:
+    """StudyBundle JSON'dan kişiselleştirilmiş Vize/Final deneme sınavı üretir."""
+    bundle = StudyBundle.model_validate_json(bundle_json.read_text(encoding="utf-8"))
+    exam = ExamEngine.generate_mock_exam(
+        bundle=bundle, exam_type=exam_type.lower()  # type: ignore[arg-type]
+    )
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(exam.model_dump_json(indent=2), encoding="utf-8")
+    click.echo(
+        f"Deneme sınavı hazır ({exam.exam_type}, {len(exam.questions)} soru, "
+        f"{exam.total_points} puan): {out_file}"
+    )
+
+
+@cli.command("exam-grade")
+@click.argument("exam_json", type=click.Path(exists=True, path_type=Path))
+@click.argument("answers_json", type=click.Path(exists=True, path_type=Path))
+def cmd_exam_grade(exam_json: Path, answers_json: Path) -> None:
+    """Deneme sınavı cevaplarını rubrik ve MathVerifier ile notlandırır."""
+    exam = MockExam.model_validate_json(exam_json.read_text(encoding="utf-8"))
+    raw_answers = json.loads(answers_json.read_text(encoding="utf-8"))
+    answers = [StudentAnswer.model_validate(item) for item in raw_answers]
+    report = ExamEngine.grade_submission(exam, answers)
+    click.echo(
+        f"Sınav Sonucu ({report.course_name}): "
+        f"{report.total_earned}/{report.total_possible} (%{report.percentage})"
+    )
+    for item in report.items:
+        click.echo(
+            f"  - {item.question_id}: {item.earned_points}/{item.max_points} "
+            f"[{item.error_category}] {item.feedback}"
+        )
+
+
+@cli.command("align-audio")
+@click.argument("nsa_file", type=click.Path(exists=True, path_type=Path))
+@click.argument("srt_file", type=click.Path(exists=True, path_type=Path))
+@click.option("--start", "lecture_start_str", required=True, help="Ders başlangıç zamanı (ISO 8601)")
+def cmd_align_audio(nsa_file: Path, srt_file: Path, lecture_start_str: str) -> None:
+    """Ders ses transkriptini (.srt) not sayfalarının zaman damgalarıyla eşleştirir."""
+    nb = parse_note_file(nsa_file)
+    segments = parse_srt(srt_file.read_text(encoding="utf-8"))
+    dt_str = lecture_start_str.strip().replace("Z", "+00:00")
+    lecture_start = datetime.fromisoformat(dt_str)
+    if lecture_start.tzinfo is None:
+        lecture_start = lecture_start.replace(tzinfo=timezone.utc)
+    result = AudioStrokeAligner.align(nb, segments, lecture_start=lecture_start)
+    click.echo(
+        f"Ses Eşleştirme: {len(result.aligned_pages)} sayfa işlendi, "
+        f"{len(result.all_exam_cues)} sınav ipucu yakalandı."
+    )
+    for cue in result.all_exam_cues:
+        click.echo(f"  - Sayfa {cue.page_index} ({cue.timestamp_sec:.1f}s): {cue.excerpt}")
+
+
+@cli.command("syllabus-check")
+@click.argument("nsa_file", type=click.Path(exists=True, path_type=Path))
+@click.argument("syllabus_json", type=click.Path(exists=True, path_type=Path))
+@click.option("--lms", "lms_json", default=None, type=click.Path(exists=True, path_type=Path))
+def cmd_syllabus_check(
+    nsa_file: Path, syllabus_json: Path, lms_json: Path | None
+) -> None:
+    """İzlence haftalarını defter notları ve LMS materyalleriyle karşılaştırır."""
+    nb = parse_note_file(nsa_file)
+    raw = json.loads(syllabus_json.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        course_name = str(raw.get("course_name") or nb.title)
+        raw_topics = raw.get("topics") or []
+    else:
+        course_name = nb.title
+        raw_topics = raw
+    topics = [SyllabusTopic.model_validate(t) for t in raw_topics]
+    lms_snap = (
+        LmsSnapshot.model_validate_json(lms_json.read_text(encoding="utf-8"))
+        if lms_json
+        else None
+    )
+    report = SyllabusTracker.analyze_gaps(course_name, topics, nb, lms=lms_snap)
+    click.echo(
+        f"İzlence Raporu ({report.course_name}) | "
+        f"İşlenen: {report.covered_weeks} | Eksik: {report.missing_weeks}"
+    )
+    for gap in report.gaps:
+        click.echo(f"  - Hafta {gap.week} ({gap.topic}): {gap.recommendation}")
+
+
+@cli.command("podcast")
+@click.argument("bundle_json", type=click.Path(exists=True, path_type=Path))
+@click.option("--out", "out_dir", default="studysync_out", help="Çıktı klasörü")
+def cmd_podcast(bundle_json: Path, out_dir: str) -> None:
+    """3 dakikalık Türkçe sesli özet (podcast) senaryosunu üretir."""
+    bundle = StudyBundle.model_validate_json(bundle_json.read_text(encoding="utf-8"))
+    info = AudioBriefingGenerator.generate(bundle, Path(out_dir))
+    click.echo(
+        f"Podcast senaryosu hazır ({info['estimated_minutes']} dk, "
+        f"{info['word_count']} kelime): {info['script_path']}"
+    )
+
+
+@cli.command("schedule-check")
+@click.argument("schedule_file", type=click.Path(exists=True, path_type=Path))
+@click.option("--date", "date_str", default=None, help="Kontrol tarihi (YYYY-MM-DD)")
+def cmd_schedule_check(schedule_file: Path, date_str: str | None) -> None:
+    """Hedef günde ders olup olmadığını kontrol edip otomatik çalışma kararı verir."""
+    if schedule_file.suffix.lower() == ".ics":
+        schedule = parse_schedule_ics(schedule_file.read_text(encoding="utf-8"))
+    else:
+        schedule = load_schedule_json(schedule_file)
+    target_dt = (
+        datetime.fromisoformat(f"{date_str}T17:30:00+00:00")
+        if date_str
+        else datetime.now(timezone.utc)
+    )
+    decision = evaluate_day(schedule, target_dt)
+    click.echo(
+        f"Karar ({decision.target_date}): should_run={decision.should_run} | "
+        f"{decision.reason}"
+    )
+
+
+@cli.command("notify-telegram")
+@click.argument("bundle_json", type=click.Path(exists=True, path_type=Path))
+@click.option("--token", envvar="TELEGRAM_BOT_TOKEN", required=True, help="Telegram Bot Token")
+@click.option("--chat-id", envvar="TELEGRAM_CHAT_ID", required=True, help="Hedef Chat ID")
+@click.option("--attach", multiple=True, type=click.Path(exists=True, path_type=Path))
+def cmd_notify_telegram(
+    bundle_json: Path,
+    token: str,
+    chat_id: str,
+    attach: tuple[Path, ...],
+) -> None:
+    """StudyBundle özetini ve ek dosyaları Telegram botuna gönderir."""
+    bundle = StudyBundle.model_validate_json(bundle_json.read_text(encoding="utf-8"))
+    res = TelegramNotifier(bot_token=token, chat_id=chat_id).send_study_bundle(
+        bundle, attachments=list(attach)
+    )
+    if not res.ok:
+        raise click.ClickException(f"Telegram gönderimi başarısız: {res.detail}")
+    click.echo(f"Telegram gönderildi (mesaj={res.messages_sent}, ek={res.attachments_sent}).")
+
+
 @cli.command("universities")
 def cmd_universities() -> None:
     """Hazır üniversite LMS şablonlarını listeler."""
@@ -219,7 +389,7 @@ def cmd_universities() -> None:
 @click.option("--host", default="127.0.0.1", help="Dinlenecek adres")
 @click.option("--port", default=8000, type=int, help="Port numarası")
 def cmd_serve(host: str, port: int) -> None:
-    """Stateless FastAPI sunucusunu başlatır."""
+    """Stateless FastAPI sunucusunu ve Web Dashboard'u başlatır."""
     import uvicorn
 
     uvicorn.run("studysync.api.app:app", host=host, port=port, reload=False)

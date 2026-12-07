@@ -217,6 +217,93 @@ class TestOutputsAndApi(unittest.TestCase):
                 self.assertEqual(parsed_nb["source_format"], "noteshelf")
                 self.assertEqual(len(parsed_nb["pages"]), 1)
 
+            # Faz 3 Web Dashboard (GET /) ve sınav/ses/izlence/podcast uç noktaları
+            st_dash, body_dash = await _asgi_request("GET", "/")
+            self.assertEqual(st_dash, 200)
+            self.assertIn("StudySync", body_dash.decode("utf-8"))
+
+            bundle_dict = {
+                "course_name": "Analiz I",
+                "feynman_summary": ["Türev anlık değişim hızıdır."],
+                "confused_explanations": ["Zincir kuralı türetimi"],
+                "formulas_and_theorems": ["d/dx(x^2) = 2x"],
+            }
+            st_ex, body_ex = await _asgi_request(
+                "POST",
+                "/v1/exam/generate",
+                body=json.dumps({"bundle": bundle_dict, "exam_type": "midterm"}).encode("utf-8"),
+                headers=[(b"content-type", b"application/json")],
+            )
+            self.assertEqual(st_ex, 200)
+            mock_exam = json.loads(body_ex)
+            self.assertEqual(mock_exam["total_points"], 100)
+
+            st_gr, body_gr = await _asgi_request(
+                "POST",
+                "/v1/exam/grade",
+                body=json.dumps({"exam": mock_exam, "answers": []}).encode("utf-8"),
+                headers=[(b"content-type", b"application/json")],
+            )
+            self.assertEqual(st_gr, 200)
+            self.assertEqual(json.loads(body_gr)["total_earned"], 0)
+
+            st_pod, body_pod = await _asgi_request(
+                "POST",
+                "/v1/podcast/script",
+                body=json.dumps({"bundle": bundle_dict}).encode("utf-8"),
+                headers=[(b"content-type", b"application/json")],
+            )
+            self.assertEqual(st_pod, 200)
+            self.assertIn("Analiz I", json.loads(body_pod)["script"])
+
+            st_syl, body_syl = await _asgi_request(
+                "POST",
+                "/v1/syllabus/gaps",
+                body=json.dumps(
+                    {
+                        "course_name": "Analiz I",
+                        "topics": [{"week": 1, "title": "Limit", "keywords": ["limit"]}],
+                        "notebook": {
+                            "notebook_id": "n1",
+                            "title": "Analiz I",
+                            "source_path": "/tmp/a.nsa",
+                            "source_format": "noteshelf",
+                            "pages": [],
+                        },
+                    }
+                ).encode("utf-8"),
+                headers=[(b"content-type", b"application/json")],
+            )
+            self.assertEqual(st_syl, 200)
+            self.assertEqual(json.loads(body_syl)["missing_weeks"], [1])
+
+            st_aud, body_aud = await _asgi_request(
+                "POST",
+                "/v1/audio/align",
+                body=json.dumps(
+                    {
+                        "notebook": {
+                            "notebook_id": "n1",
+                            "title": "Analiz I",
+                            "source_path": "/tmp/a.nsa",
+                            "source_format": "noteshelf",
+                            "pages": [
+                                {
+                                    "page_id": "p1",
+                                    "page_index": 1,
+                                    "last_updated": "2026-12-07T09:05:00Z",
+                                }
+                            ],
+                        },
+                        "srt_text": "1\n00:01:00,000 --> 00:01:10,000\nBu vizede kesin çıkar.\n",
+                        "lecture_start": "2026-12-07T09:00:00Z",
+                    }
+                ).encode("utf-8"),
+                headers=[(b"content-type", b"application/json")],
+            )
+            self.assertEqual(st_aud, 200)
+            self.assertEqual(len(json.loads(body_aud)["all_exam_cues"]), 1)
+
         anyio.run(run_checks)
 
 

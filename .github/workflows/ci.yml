@@ -1,0 +1,42 @@
+name: StudySync CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e .
+      - name: Run Python unit & integration tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Bytecode & syntax check
+        run: python3 -m compileall -q studysync tests
+      - name: CLI universities smoke check
+        run: PYTHONPATH=. python3 -m studysync.cli universities
+
+  flutter-mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.0"
+          channel: stable
+      - name: Get Flutter dependencies
+        run: flutter pub get
+      - name: Analyze Flutter code
+        run: flutter analyze
+      - name: Run Flutter unit & widget tests
+        run: flutter test

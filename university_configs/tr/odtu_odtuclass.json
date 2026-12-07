@@ -1,0 +1,16 @@
+{
+  "university_id": "odtu_odtuclass",
+  "university_name": "Orta Doğu Teknik Üniversitesi (ODTÜClass / Moodle)",
+  "adapter": "moodle",
+  "base_url": "https://odtuclass.metu.edu.tr",
+  "auth_mode": "webview_cookie",
+  "lookback_hours": 48,
+  "endpoints": {
+    "rest": "/webservice/rest/server.php",
+    "login": "/login/index.php"
+  },
+  "selectors": {
+    "announcement_class": "forumpost",
+    "resource_extensions": ".pdf,.pptx,.docx,.zip"
+  }
+}

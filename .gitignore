@@ -54,6 +54,6 @@ mobile/pubspec.lock
 mobile/.gradle/
 mobile/build/
 mobile/**/build/
-mobile/local.properties
+**/local.properties
 *.apk
 *.aab

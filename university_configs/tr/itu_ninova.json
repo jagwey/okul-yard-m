@@ -1,0 +1,18 @@
+{
+  "university_id": "itu_ninova",
+  "university_name": "İstanbul Teknik Üniversitesi (İTÜ Ninova)",
+  "adapter": "generic",
+  "base_url": "https://ninova.itu.edu.tr",
+  "auth_mode": "webview_cookie",
+  "lookback_hours": 48,
+  "endpoints": {
+    "announcements": "/Siniflarim",
+    "resources": "/Dosyalar",
+    "login": "/Giris"
+  },
+  "selectors": {
+    "announcement_class": "duyuru",
+    "announcement_title_tag": "h3",
+    "resource_extensions": ".pdf,.pptx,.docx,.zip"
+  }
+}

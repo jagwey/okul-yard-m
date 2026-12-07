@@ -111,6 +111,86 @@ class TestCli(unittest.TestCase):
             self.assertTrue((ingest_out / "cheat_sheet.typ").exists())
             self.assertTrue((ingest_out / "anki_cards.tsv").exists())
 
+            # Faz 2 & 3 CLI komutları
+            exam_file = tmp / "mock_exam.json"
+            exam_gen_res = self.runner.invoke(
+                cli,
+                [
+                    "exam-gen",
+                    str(ingest_out / "study_bundle.json"),
+                    "--type",
+                    "midterm",
+                    "--out",
+                    str(exam_file),
+                ],
+            )
+            self.assertEqual(exam_gen_res.exit_code, 0, msg=exam_gen_res.output)
+            self.assertTrue(exam_file.exists())
+
+            answers_file = tmp / "answers.json"
+            answers_file.write_text("[]", encoding="utf-8")
+            grade_res = self.runner.invoke(
+                cli, ["exam-grade", str(exam_file), str(answers_file)]
+            )
+            self.assertEqual(grade_res.exit_code, 0, msg=grade_res.output)
+            self.assertIn("Sınav Sonucu", grade_res.output)
+
+            srt_file = tmp / "lecture.srt"
+            srt_file.write_text(
+                "1\n00:00:30,000 --> 00:00:45,000\nBu kısım vizede kesin çıkar.\n",
+                encoding="utf-8",
+            )
+            align_res = self.runner.invoke(
+                cli,
+                [
+                    "align-audio",
+                    str(nsa),
+                    str(srt_file),
+                    "--start",
+                    "2026-12-01T10:00:00Z",
+                ],
+            )
+            self.assertEqual(align_res.exit_code, 0, msg=align_res.output)
+            self.assertIn("1 sınav ipucu", align_res.output)
+
+            syl_file = tmp / "syllabus.json"
+            syl_file.write_text(
+                json.dumps(
+                    [
+                        {"week": 1, "title": "Diferansiyel Denklemler", "keywords": ["lineer"]},
+                        {"week": 2, "title": "Laplace Dönüşümü", "keywords": ["laplace"]},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            syl_res = self.runner.invoke(cli, ["syllabus-check", str(nsa), str(syl_file)])
+            self.assertEqual(syl_res.exit_code, 0, msg=syl_res.output)
+            self.assertIn("Eksik: [2]", syl_res.output)
+
+            pod_res = self.runner.invoke(
+                cli,
+                ["podcast", str(ingest_out / "study_bundle.json"), "--out", str(tmp / "pod")],
+            )
+            self.assertEqual(pod_res.exit_code, 0, msg=pod_res.output)
+            self.assertTrue((tmp / "pod" / "podcast_script.txt").exists())
+
+            sched_file = tmp / "schedule.json"
+            sched_file.write_text(
+                json.dumps(
+                    {
+                        "slots": [
+                            {"day_of_week": 0, "course_name": "Diferansiyel Denklemler"}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sched_res = self.runner.invoke(
+                cli, ["schedule-check", str(sched_file), "--date", "2026-12-07"]
+            )
+            self.assertEqual(sched_res.exit_code, 0, msg=sched_res.output)
+            self.assertIn("should_run=True", sched_res.output)
+
 
 if __name__ == "__main__":
     unittest.main()

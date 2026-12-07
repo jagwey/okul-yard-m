@@ -20,10 +20,17 @@ class TestLmsAdapters(unittest.TestCase):
     def test_bundled_tr_configs_validate_cleanly(self) -> None:
         configs = list_bundled_universities()
         ids = {c.university_id for c in configs}
-        self.assertGreaterEqual(len(configs), 3)
-        self.assertIn("iku_cats", ids)
-        self.assertIn("iu_aksis", ids)
-        self.assertIn("moodle_template", ids)
+        self.assertGreaterEqual(len(configs), 7)
+        for expected_id in (
+            "iku_cats",
+            "iu_aksis",
+            "moodle_template",
+            "itu_ninova",
+            "odtu_odtuclass",
+            "boun_moodle",
+            "yildiz_online",
+        ):
+            self.assertIn(expected_id, ids)
         for cfg in configs:
             adapter = create_lms_adapter(cfg)
             self.assertEqual(adapter.config.university_id, cfg.university_id)

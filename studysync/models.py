@@ -278,3 +278,122 @@ class DriveSyncResult(BaseModel):
     uploaded_files: list[str] = Field(default_factory=list)
     archived_files: list[str] = Field(default_factory=list)
 
+
+class TranscriptSegment(BaseModel):
+    """Ders ses/altyazı kaydındaki tek bir zaman damgalı konuşma parçası."""
+
+    start_sec: float
+    end_sec: float
+    text: str
+
+
+class ExamCue(BaseModel):
+    """Ders ses kaydında yakalanan 'vizede/sınavda çıkar' ipucu."""
+
+    page_index: int
+    timestamp_sec: float
+    matched_phrase: str
+    excerpt: str
+
+
+class AlignedPageAudio(BaseModel):
+    """Tek bir defter sayfasına zaman damgasıyla eşlenmiş ses segmentleri."""
+
+    page_index: int
+    page_id: str
+    segments: list[TranscriptSegment] = Field(default_factory=list)
+    exam_cues: list[ExamCue] = Field(default_factory=list)
+
+
+class AudioAlignmentResult(BaseModel):
+    """Ders sesi ile el yazısı vuruş zaman damgalarının eşleşme sonucu."""
+
+    notebook_id: str
+    aligned_pages: list[AlignedPageAudio] = Field(default_factory=list)
+    all_exam_cues: list[ExamCue] = Field(default_factory=list)
+    unmatched_segments: list[TranscriptSegment] = Field(default_factory=list)
+
+
+class SyllabusTopic(BaseModel):
+    """Ders izlencesindeki haftalık konu tanımı."""
+
+    week: int
+    title: str
+    keywords: list[str] = Field(default_factory=list)
+
+
+class SyllabusGap(BaseModel):
+    """İzlencede öğrencinin not tutmadığı veya telafi gereken hafta."""
+
+    week: int
+    topic: str
+    has_lms_material: bool
+    has_student_notes: bool
+    matched_resources: list[str] = Field(default_factory=list)
+    recommendation: str
+
+
+class SyllabusGapReport(BaseModel):
+    """Dönem içi izlence ve kaçırılan ders telafi raporu."""
+
+    course_name: str
+    covered_weeks: list[int] = Field(default_factory=list)
+    missing_weeks: list[int] = Field(default_factory=list)
+    gaps: list[SyllabusGap] = Field(default_factory=list)
+
+
+class ExamQuestion(BaseModel):
+    """Kişiselleştirilmiş deneme sınavı sorusu."""
+
+    question_id: str
+    topic: str
+    source_tag: Literal["confused_red", "exam_yellow", "past_exam", "formula_blue"]
+    points: int
+    prompt: str
+    expected_answer: str
+    verification_lhs: str | None = None
+    verification_rhs: str | None = None
+    rubric_steps: list[str] = Field(default_factory=list)
+
+
+class MockExam(BaseModel):
+    """Vize/Final karma deneme sınavı."""
+
+    course_name: str
+    exam_type: Literal["midterm", "final", "quiz"] = "midterm"
+    total_points: int
+    duration_minutes: int
+    questions: list[ExamQuestion] = Field(default_factory=list)
+
+
+class StudentAnswer(BaseModel):
+    """Öğrencinin deneme sınavı sorusuna verdiği yanıt (metin, matematik veya kağıt görseli)."""
+
+    question_id: str
+    answer_text: str = ""
+    math_expression: str | None = None
+    image_b64: str | None = None
+
+
+class GradedQuestion(BaseModel):
+    """Tek bir sorunun rubrikli ve matematik doğrulamalı değerlendirmesi."""
+
+    question_id: str
+    earned_points: int
+    max_points: int
+    error_category: Literal["dogru", "kavram_hatasi", "islem_hatasi", "eksik_adim"]
+    feedback: str
+    math_verification: VerificationResult | None = None
+
+
+class GradingReport(BaseModel):
+    """Sınav değerlendirme raporu ve kişiselleştirilmiş tekrar önerileri."""
+
+    course_name: str
+    total_earned: int
+    total_possible: int
+    percentage: float
+    items: list[GradedQuestion] = Field(default_factory=list)
+    study_recommendations: list[str] = Field(default_factory=list)
+
+

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "studysync"
 version = "0.1.0"
-description = "Evrensel öğrenci el yazısı not, LMS ve AI (Gemini / Gemini Notebook) otomasyon platformu"
+description = "StudySync: Evrensel öğrenci not (.nsa/.pdf/.goodnotes), LMS (CATS/AKSİS/Ninova/Moodle), Gemini & Gemini Notebook (NotebookLM), sınav stüdyosu ve Flutter mobil akademik asistan platformu"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
