@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:studysync_mobile/models/studysync_models.dart';
@@ -579,6 +580,39 @@ det(A - lambda I) = 0
         ),
         throwsA(isA<GoogleOAuthException>()),
       );
+    });
+  });
+
+  group('defaultDartIoHttpExecutor', () {
+    test('sends and receives UTF-8 Turkish JSON when Content-Type omits charset',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var receivedBody = '';
+      server.listen((HttpRequest request) async {
+        receivedBody = await const Utf8Decoder().bind(request).join();
+        final replyBytes = utf8.encode(
+          '{"ok":true,"echo":"Özet tamamlandı: ğŞıİöüç"}',
+        );
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.set('Content-Type', 'application/json');
+        request.response.add(replyBytes);
+        await request.response.close();
+      });
+
+      try {
+        const payload = '{"text":"Öğrenci çalışma özeti: ğŞıİöüç"}';
+        final resp = await defaultDartIoHttpExecutor(
+          'POST',
+          Uri.parse('http://127.0.0.1:${server.port}/generate'),
+          <String, String>{'Content-Type': 'application/json'},
+          payload,
+        );
+        expect(receivedBody, payload);
+        expect(resp.statusCode, 200);
+        expect(resp.body, contains('Özet tamamlandı: ğŞıİöüç'));
+      } finally {
+        await server.close(force: true);
+      }
     });
   });
 }

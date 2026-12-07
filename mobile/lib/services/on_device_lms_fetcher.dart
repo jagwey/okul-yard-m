@@ -64,11 +64,15 @@ Future<HttpResponseData> defaultDartIoHttpExecutor(
     req.followRedirects = false;
     headers.forEach((String k, String v) => req.headers.set(k, v));
     if (body != null) {
-      req.write(body);
+      final bodyBytes = utf8.encode(body);
+      req.headers.contentLength = bodyBytes.length;
+      req.add(bodyBytes);
     }
     final resp = await req.close().timeout(const Duration(seconds: 90));
-    final respBody =
-        await utf8.decodeStream(resp).timeout(const Duration(seconds: 90));
+    final respBody = await const Utf8Decoder(allowMalformed: true)
+        .bind(resp)
+        .join()
+        .timeout(const Duration(seconds: 90));
     final outHeaders = <String, String>{};
     resp.headers.forEach((String name, List<String> values) {
       outHeaders[name.toLowerCase()] = values.join(', ');
