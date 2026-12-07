@@ -1,27 +1,27 @@
-# StudySync Mobil İstemcisi (Flutter + Android Native Köprü)
+# StudySync Android Tablet İstemcisi (Sunucusuz Standalone APK)
 
-StudySync'in Zero-Trust ve On-Device mimarisini çalıştıran mobil uygulamasıdır (Android & iPadOS uyumlu).
+StudySync'in PC veya arka uç sunucusu gerektirmeden doğrudan **Android Tablet** üzerinde çalışan, sıfır harici `pub.dev` bağımlılıklı Flutter + Kotlin uygulamasıdır.
 
-## Mimari Özellikler
+## Öne Çıkan Özellikler (Tablet v1.0)
 
-- **On-Device LMS Fetcher (`lib/services/on_device_lms_fetcher.dart`):** Okul LMS'i (CATS/Sakai, AKSİS, Moodle) isteklerini kullanıcının kendi cihaz IP'si ve WebView çerezleriyle doğrudan cihazdan atar. `401` / login yönlendirmesi yakalandığında tek dokunuşla WebView oturum yenileme penceresi açılır.
-- **Android Keystore (`android/.../MainActivity.kt` & `lib/services/secure_vault.dart`):** LMS oturum çerezleri, OAuth token'ları ve BYOK Gemini anahtarları sunucuda değil, yalnızca cihazın donanım destekli AndroidKeyStore AES-GCM kasasında saklanır.
-- **Android Share Target & SAF (`ACTION_SEND` & `ACTION_OPEN_DOCUMENT_TREE`):** Noteshelf (`.nsa`), Goodnotes ve Samsung Notes uygulamalarından *"Paylaş → StudySync"* ile doğrudan not alabilir veya yerel klasör seçebilir.
-- **Offline-First Kuyruk (`lib/services/offline_queue.dart`):** Kampüste internet yokken alınan notları kuyruğa ekler ve bağlantı geldiğinde üssel geri çekilme (exponential backoff) ile senkronize eder.
-- **Sokratik Okuyucu & Active Recall Flashcard (`lib/screens/study_reader_screen.dart`):** Yeşil ödevler için kademeli açılır ipuçları (`İpucu 1` → `İpucu 2` → `Tam Çözüm`), matematik doğrulama rozetleri, Tahta Hatası uyarıları ve dokunarak çevrilen bilgi kartları.
-- **Sınav Stüdyosu (`lib/screens/exam_studio_screen.dart`):** Faz 3 vize/final karma deneme sınavı ve rubrikli puanlama sonucu + 3 dk sesli özet brifingi.
+- **Editorial Academic Paper Tasarımı:** Warm Paper (`#F7F5F0`) / Warm Charcoal (`#141413`) okuma tuvali, Oxford Petrol (`#1F4E5F`) vurgu rengi, `>= 760dp` tabletlerde `NavigationRail` + Split-View okuma kolonu (`maxWidth: 740`) ve tekil 3px anlamsal sol kenar işaretçileri.
+- **Sunucusuz Kotlin Ayrıştırıcı (`NoteParserEngine.kt`):** Noteshelf (`.nsa` Plist + SQLite + RecognitionInfo), PDF (`android.graphics.pdf.PdfRenderer`) ve Goodnotes dosyalarını cihaz içinde ayrıştırır; 4 renkli HSV kümeleme (`Ödev`, `Anlaşılmayan`, `Sınavda Çıkar`, `Formül`) ve SHA-256 sayfa özeti üretir.
+- **Cihaz İçi Kalıcı Depo & Android Keystore:** Defterler, Kayan İkili Diff checkpoint'leri, çalışma paketleri, Active Recall flashcard ilerlemesi ve sınav geçmişi yerelde saklanır (`com.studysync/storage`). API anahtarları ve LMS çerezleri yalnız Android Keystore AES-256-GCM kasasında şifrelenir (`com.studysync/keystore`).
+- **Doğrudan AI & NotebookLM Akışları:**
+  - **Ücretsiz Google AI Studio (Gemini API):** `DirectGeminiClient` doğrudan `generativelanguage.googleapis.com` ile sentezler (`Flash -> Pro`).
+  - **Google NotebookLM:** `DirectNotebookLmClient` resmi `notebook.googleapis.com/v1` API'siyle kaynak ekler ve In-App WebView (`Panoyu Aktar`) ile tek dokunuşta geri aktarım sağlar.
+  - **API Anahtarsız Web + Panoyu Yapıştır:** Gemini/NotebookLM web çıktısını doğrudan yapıştırarak etkileşimli Sokratik okuyucuya ve Anki destesine dönüştürür (`LocalBundleParser`).
+- **On-Device LMS & Deneme Sınavı:** 7 Türkiye üniversitesi ön tanımlı WebView girişi, `401` tek dokunuşta oturum kurtarma, işaretlenebilir teslim listesi ve saf Dart özyinelemeli matematik doğrulayıcılı (`LocalMathVerifier`) Vize/Final Stüdyosu.
+- **Çevrimdışı Türkçe Sesli Özet:** Android `TextToSpeech` (`tr-TR`) ile ders özetlerini sesli okur (`LocalTtsService`).
 
-## Geliştirme ve Test
+## APK İndirme veya Yerel Derleme
+
+GitHub Actions (`.github/workflows/build-apk.yml`) her `main` push'unda `StudySync-Tablet-APK` yapıtını (`app-release.apk`) otomatik üretir. Yerelde test ve derleme için:
 
 ```bash
 cd mobile
 flutter pub get
 flutter analyze
 flutter test
-```
-
-Android APK derlemesi için:
-
-```bash
 flutter build apk --release
 ```

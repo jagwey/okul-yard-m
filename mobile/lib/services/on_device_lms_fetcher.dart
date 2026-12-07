@@ -88,6 +88,52 @@ class OnDeviceLmsFetcher {
 
   final HttpExecutor _executor;
 
+  static final RegExp _trDeadlineRe = RegExp(
+    r'(\d{1,2})[./-](\d{1,2})[./-](20\d{2})(?:\s*(?:saat\s*)?(\d{1,2})[:.](\d{2}))?',
+  );
+
+  static List<LmsDeadline> extractDeadlines(
+    String title,
+    String body, {
+    String course = '',
+    String? url,
+  }) {
+    final combined = '$title\n$body';
+    final lower = combined.toLowerCase();
+    final kind = lower.contains('vize')
+        ? 'midterm'
+        : (lower.contains('final')
+            ? 'final'
+            : (lower.contains('quiz')
+                ? 'quiz'
+                : (lower.contains('ödev') ||
+                        lower.contains('odev') ||
+                        lower.contains('teslim')
+                    ? 'homework'
+                    : 'other')));
+
+    final out = <LmsDeadline>[];
+    for (final RegExpMatch m in _trDeadlineRe.allMatches(combined)) {
+      final day = int.tryParse(m.group(1) ?? '');
+      final month = int.tryParse(m.group(2) ?? '');
+      final year = int.tryParse(m.group(3) ?? '');
+      final hour = int.tryParse(m.group(4) ?? '23') ?? 23;
+      final minute = int.tryParse(m.group(5) ?? '59') ?? 59;
+      if (day == null || month == null || year == null) continue;
+      if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+      out.add(
+        LmsDeadline(
+          title: title,
+          course: course,
+          dueAt: DateTime.utc(year, month, day, hour, minute),
+          kind: kind,
+          url: url,
+        ),
+      );
+    }
+    return out;
+  }
+
   static bool _isSessionExpiredResponse(HttpResponseData resp) {
     if (resp.statusCode == 401 || resp.statusCode == 403) {
       return true;
@@ -97,7 +143,8 @@ class OnDeviceLmsFetcher {
         resp.statusCode < 400 &&
         (location.contains('login') ||
             location.contains('cas') ||
-            location.contains('shibboleth'))) {
+            location.contains('shibboleth') ||
+            location.contains('giris'))) {
       return true;
     }
     final bodyLower = resp.body.toLowerCase();
@@ -157,6 +204,7 @@ class OnDeviceLmsFetcher {
           : const <dynamic>[];
 
       final announcements = <LmsAnnouncement>[];
+      final deadlines = <LmsDeadline>[];
       for (final dynamic item in rawList) {
         if (item is! Map<String, dynamic>) continue;
         final createdRaw = item['createdOn'];
@@ -171,29 +219,37 @@ class OnDeviceLmsFetcher {
         }
         if (published.isBefore(cutoff)) continue;
 
+        final title = item['title']?.toString() ?? 'Duyuru';
+        final body = item['body']?.toString() ?? '';
+        final course = item['siteTitle']?.toString() ??
+            item['siteId']?.toString() ??
+            '';
+        final url = item['entityURL']?.toString();
+
         announcements.add(
           LmsAnnouncement(
             announcementId: item['id']?.toString() ?? '',
-            title: item['title']?.toString() ?? 'Duyuru',
-            body: item['body']?.toString() ?? '',
-            course: item['siteTitle']?.toString() ??
-                item['siteId']?.toString() ??
-                '',
+            title: title,
+            body: body,
+            course: course,
             publishedAt: published,
-            url: item['entityURL']?.toString(),
+            url: url,
           ),
+        );
+        deadlines.addAll(
+          extractDeadlines(title, body, course: course, url: url),
         );
       }
 
       return OnDeviceLmsSnapshot(
         universityId: config.universityId,
         announcements: announcements,
-        deadlines: const <LmsDeadline>[],
+        deadlines: deadlines,
         fetchedAt: refNow,
       );
     }
 
-    // Generic / diğer portallar için temel durum & HTML kontrolü
+    // Generic / Moodle portalları için oturum kontrolü & duyuru başlık çıkarımı
     final path = config.endpoints['announcements'] ?? '/';
     final resp = await _executor(
       'GET',
@@ -208,10 +264,37 @@ class OnDeviceLmsFetcher {
         message: '${config.universityName} oturumu yenilenmeli.',
       );
     }
+
+    final announcements = <LmsAnnouncement>[];
+    final deadlines = <LmsDeadline>[];
+    final headingMatches = RegExp(
+      r'<h[23][^>]*>(.*?)</h[23]>',
+      caseSensitive: false,
+      dotAll: true,
+    ).allMatches(resp.body);
+    var idx = 0;
+    for (final RegExpMatch m in headingMatches) {
+      final cleanTitle =
+          (m.group(1) ?? '').replaceAll(RegExp(r'<[^>]+>'), '').trim();
+      if (cleanTitle.isEmpty) continue;
+      idx++;
+      announcements.add(
+        LmsAnnouncement(
+          announcementId: 'html-$idx',
+          title: cleanTitle,
+          course: config.universityName,
+          publishedAt: refNow,
+        ),
+      );
+      deadlines.addAll(
+        extractDeadlines(cleanTitle, '', course: config.universityName),
+      );
+    }
+
     return OnDeviceLmsSnapshot(
       universityId: config.universityId,
-      announcements: const <LmsAnnouncement>[],
-      deadlines: const <LmsDeadline>[],
+      announcements: announcements,
+      deadlines: deadlines,
       fetchedAt: refNow,
     );
   }

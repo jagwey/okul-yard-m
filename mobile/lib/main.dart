@@ -1,12 +1,21 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'models/studysync_models.dart';
-import 'screens/exam_studio_screen.dart';
-import 'screens/home_dashboard_screen.dart';
 import 'screens/lms_and_deadlines_screen.dart';
+import 'screens/notes_workspace_screen.dart';
+import 'screens/onboarding_dialog.dart';
+import 'screens/paste_and_ingest_sheet.dart';
+import 'screens/settings_screen.dart';
 import 'screens/study_reader_screen.dart';
-import 'services/offline_queue.dart';
+import 'services/direct_gemini_client.dart';
+import 'services/direct_notebooklm_client.dart';
+import 'services/local_tts_service.dart';
+import 'services/local_workspace_store.dart';
+import 'services/on_device_lms_fetcher.dart';
+import 'services/secure_vault.dart';
 import 'services/share_and_saf_bridge.dart';
 import 'theme/app_theme.dart';
 
@@ -17,280 +26,344 @@ void main() {
 class StudySyncApp extends StatefulWidget {
   const StudySyncApp({
     super.key,
+    this.storageBackend,
+    this.secureVault,
+    this.httpExecutor,
+    this.bridge,
+    this.ttsService,
     this.initialBundle,
+    this.initialNote,
     this.initialAuthExpired = false,
+    this.initialTab = 0,
+    this.showOnboardingIfNeeded = true,
   });
 
+  final LocalStorageBackend? storageBackend;
+  final SecureVault? secureVault;
+  final HttpExecutor? httpExecutor;
+  final ShareAndSafBridge? bridge;
+  final LocalTtsService? ttsService;
   final StudyBundle? initialBundle;
+  final ParsedNotebook? initialNote;
   final bool initialAuthExpired;
+  final int initialTab;
+  final bool showOnboardingIfNeeded;
 
   @override
   State<StudySyncApp> createState() => _StudySyncAppState();
 }
 
 class _StudySyncAppState extends State<StudySyncApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  late final LocalWorkspaceStore _store;
+  late final SecureVault _vault;
+  late final ShareAndSafBridge _bridge;
+  late final LocalTtsService _ttsService;
+  late final DirectGeminiClient _geminiClient;
+  late final DirectNotebookLmClient _notebookLmClient;
+  late final OnDeviceLmsFetcher _lmsFetcher;
+
   int _currentTab = 0;
-  late bool _authExpired;
-  late StudyBundle _bundle;
-  late OfflineSyncQueue _queue;
-  late UniversityConfig _selectedUniversity;
-
-  final List<UniversityConfig> _universities = const <UniversityConfig>[
-    UniversityConfig(
-      universityId: 'iku_cats',
-      universityName: 'İstanbul Kültür Üniversitesi (CATS / Sakai)',
-      adapter: 'sakai',
-      baseUrl: 'https://cats.iku.edu.tr',
-      endpoints: <String, String>{
-        'announcements': '/direct/announcement/user.json',
-        'login': '/portal/login',
-      },
-    ),
-    UniversityConfig(
-      universityId: 'iu_aksis',
-      universityName: 'İstanbul Üniversitesi (AKSİS)',
-      adapter: 'generic',
-      baseUrl: 'https://aksis.istanbul.edu.tr',
-      endpoints: <String, String>{'login': '/Account/LogOn'},
-    ),
-    UniversityConfig(
-      universityId: 'itu_ninova',
-      universityName: 'İstanbul Teknik Üniversitesi (Ninova)',
-      adapter: 'generic',
-      baseUrl: 'https://ninova.itu.edu.tr',
-      endpoints: <String, String>{'login': '/Giris'},
-    ),
-    UniversityConfig(
-      universityId: 'odtu_odtuclass',
-      universityName: 'ODTÜ (ODTÜClass / Moodle)',
-      adapter: 'moodle',
-      baseUrl: 'https://odtuclass.metu.edu.tr',
-      endpoints: <String, String>{'login': '/login/index.php'},
-    ),
-  ];
-
-  final ShareAndSafBridge _bridge = ShareAndSafBridge();
+  String? _activeNoteId;
+  String? _activeBundleId;
+  String? _activeExamBundleId;
+  bool _initialized = false;
 
   @override
   void initState() {
     super.initState();
-    _authExpired = widget.initialAuthExpired;
-    _selectedUniversity = _universities.first;
-    _queue = OfflineSyncQueue();
-    _bundle = widget.initialBundle ?? _defaultBundle();
-    _checkIncomingShares();
+    _currentTab = widget.initialTab;
+    _store = LocalWorkspaceStore(backend: widget.storageBackend);
+    _vault = widget.secureVault ?? MethodChannelSecureVault();
+    _bridge = widget.bridge ?? ShareAndSafBridge();
+    _ttsService = widget.ttsService ?? LocalTtsService();
+    _geminiClient = DirectGeminiClient(executor: widget.httpExecutor);
+    _notebookLmClient = DirectNotebookLmClient(executor: widget.httpExecutor);
+    _lmsFetcher = OnDeviceLmsFetcher(executor: widget.httpExecutor);
+    unawaited(_bootstrap());
   }
 
-  Future<void> _checkIncomingShares() async {
-    final shared = await _bridge.consumeSharedFiles();
-    if (!mounted || shared.isEmpty) return;
-    setState(() {
-      for (final String path in shared) {
-        _queue.enqueue(
-          id: 'share-${path.hashCode}',
-          filePath: path,
-          courseName: _bundle.courseName,
-        );
+  Future<void> _bootstrap() async {
+    await _store.load();
+
+    if (widget.initialNote != null) {
+      await _store.upsertNote(widget.initialNote!);
+      _activeNoteId = widget.initialNote!.notebookId;
+    }
+    if (widget.initialBundle != null) {
+      final saved = await _store.saveBundle(widget.initialBundle!);
+      _activeBundleId = saved.effectiveId;
+      _activeExamBundleId = saved.effectiveId;
+    }
+
+    final sharedPaths = await _bridge.consumeSharedFiles();
+    for (final String path in sharedPaths) {
+      final parsed = await _bridge.parseNoteFile(path);
+      if (parsed != null) {
+        final rec = await _store.upsertNote(parsed);
+        _activeNoteId = rec.notebook.notebookId;
+        _currentTab = 0;
       }
-    });
-  }
+    }
 
-  StudyBundle _defaultBundle() {
-    return StudyBundle(
-      courseName: 'Diferansiyel Denklemler',
-      generatedAt: DateTime.utc(2026, 12, 7, 17, 30),
-      diffSavingsPercent: 80.0,
-      feynmanSummary: const <String>[
-        '1. mertebe lineer denklemler integral çarpanı ile tam diferansiyele dönüşür.',
-        'Homojen çözüm genel yapıyı, özel çözüm ise sağ taraf zorlamasını taşır.',
-        'Önceki dersteki ayrılabilir denklemler bu yöntemin özel bir halidir.',
-      ],
-      boardErrorFlags: const <BoardErrorFlag>[
-        BoardErrorFlag(
-          pageIndex: 4,
-          studentWrote: 'exp(-integral P(x)dx)',
-          likelyIntended: 'exp(+integral P(x)dx)',
-          explanation: 'Standart formda +P(x)y için integral çarpanı pozitif üsteldir.',
-        ),
-      ],
-      socraticHomeworks: const <SocraticHomework>[
-        SocraticHomework(
-          sourcePage: 4,
-          problemSummary: "y' + 2y = e^x genel çözümünü bulunuz.",
-          hint1Method: 'İntegral çarpanı yöntemini kullanın: mu(x) = exp(integral P(x)dx).',
-          hint2FirstStep: 'P(x) = 2 olduğundan mu(x) = e^(2x) ile tüm denklemi çarpın.',
-          fullSolutionLatex: r'y(x) = \frac{1}{3}e^x + Ce^{-2x}',
-          verification: VerificationResult(
-            expression: 'diff(exp(x)/3, x) + 2*(exp(x)/3)',
-            expected: 'exp(x)',
-            verified: true,
-            method: 'sympy',
-            detail: 'SymPy sembolik doğrulama başarılı.',
-          ),
-        ),
-      ],
-      confusedExplanations: const <String>[
-        'İntegral çarpanı sabit C eklenmeden alınır çünkü sabit her iki taraftan sadeleşir.',
-      ],
-      activeRecallCards: const <ActiveRecallCard>[
-        ActiveRecallCard(
-          front: "y' + P(x)y = Q(x) için integral çarpanı nedir?",
-          back: 'mu(x) = exp(integral P(x) dx)',
-          tags: <String>['dif-denklem'],
-          examTrapWarning: 'Denklem standart formda (y katsayısı 1) olmalıdır!',
-        ),
-      ],
-      deadlines: <LmsDeadline>[
-        LmsDeadline(
-          title: 'Ödev 3 Teslimi',
-          course: 'MAT201',
-          dueAt: DateTime.now().toUtc().add(const Duration(days: 4)),
-          kind: 'homework',
-        ),
-      ],
-    );
-  }
-
-  Future<void> _renewLmsSession() async {
-    await _bridge.openLmsLoginWebView(
-      loginUrl: _selectedUniversity.loginUrl,
-      baseUrl: _selectedUniversity.baseUrl,
-    );
     if (!mounted) return;
     setState(() {
-      _authExpired = false;
+      _initialized = true;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_selectedUniversity.universityName} oturumu yenilendi.'),
-      ),
+
+    if (widget.showOnboardingIfNeeded &&
+        !_store.settings.onboardingCompleted &&
+        widget.initialBundle == null &&
+        widget.initialNote == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final dialogContext = _navigatorKey.currentContext;
+        if (dialogContext == null || !dialogContext.mounted) return;
+        unawaited(
+          OnboardingDialog.showIfNeeded(
+            dialogContext,
+            store: _store,
+            onCompleted: () {
+              if (mounted) setState(() {});
+            },
+          ),
+        );
+      });
+    }
+  }
+
+  ThemeMode get _themeMode {
+    switch (_store.settings.themePreference) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'system':
+        return ThemeMode.system;
+      default:
+        return ThemeMode.light;
+    }
+  }
+
+  Future<void> _openPasteSheet({
+    ParsedNotebook? notebook,
+    String? initialText,
+  }) async {
+    final dialogContext = _navigatorKey.currentContext;
+    if (dialogContext == null || !dialogContext.mounted) return;
+    await PasteAndIngestSheet.show(
+      dialogContext,
+      store: _store,
+      notebook: notebook,
+      initialText: initialText,
+      onSaved: (StudyBundle saved) {
+        if (!mounted) return;
+        setState(() {
+          _activeBundleId = saved.effectiveId;
+          _activeExamBundleId = saved.effectiveId;
+          _currentTab = 1;
+        });
+      },
     );
   }
 
-  void _showStatusSnack(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _refreshState() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Widget _buildBody() {
+    if (!_initialized) {
+      return const Center(
+        child: Text('Çalışma alanı yükleniyor...'),
+      );
+    }
+
+    switch (_currentTab) {
+      case 0:
+        return NotesWorkspaceScreen(
+          store: _store,
+          bridge: _bridge,
+          vault: _vault,
+          geminiClient: _geminiClient,
+          notebookLmClient: _notebookLmClient,
+          initialSelectedNoteId: _activeNoteId,
+          onBundleReady: (StudyBundle saved) {
+            if (!mounted) return;
+            setState(() {
+              _activeBundleId = saved.effectiveId;
+              _activeExamBundleId = saved.effectiveId;
+              _currentTab = 1;
+            });
+          },
+          onStoreChanged: _refreshState,
+          onOpenPasteSheet: _openPasteSheet,
+          onOpenSettings: () {
+            setState(() {
+              _currentTab = 3;
+            });
+          },
+        );
+      case 1:
+        return StudyReaderScreen(
+          store: _store,
+          ttsService: _ttsService,
+          bridge: _bridge,
+          initialBundleId: _activeBundleId,
+          onOpenPasteSheet: _openPasteSheet,
+          onStoreChanged: _refreshState,
+          onOpenExamForBundle: (StudyBundle bundle) {
+            setState(() {
+              _activeExamBundleId = bundle.effectiveId;
+              _currentTab = 2;
+            });
+          },
+        );
+      case 2:
+        return LmsAndDeadlinesScreen(
+          store: _store,
+          fetcher: _lmsFetcher,
+          vault: _vault,
+          bridge: _bridge,
+          onStoreChanged: _refreshState,
+          initialAuthExpired: widget.initialAuthExpired,
+          initialBundleId: _activeExamBundleId,
+        );
+      default:
+        return SettingsScreen(
+          store: _store,
+          vault: _vault,
+          bridge: _bridge,
+          onSettingsChanged: _refreshState,
+          onDataChanged: _refreshState,
+        );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final screens = <Widget>[
-      HomeDashboardScreen(
-        bundle: _bundle,
-        queueItems: _queue.items,
-        lmsAuthExpired: _authExpired,
-        expiredUniversityName: _selectedUniversity.universityName,
-        onRenewLmsSession: _renewLmsSession,
-        onOpenStudentPack: () => _showStatusSnack(
-          'Ücretsiz Öğrenci Gemini Pro paketi dışa aktarıldı.',
-        ),
-        onPushNotebookLm: () => _showStatusSnack(
-          'Resmi Gemini Notebook API kuyruğuna eklendi.',
-        ),
-        onPickSafFolder: () async {
-          final uri = await _bridge.pickSafDirectory();
-          if (mounted) {
-            _showStatusSnack(
-              uri == null ? 'Klasör seçilmedi.' : 'İzlenen SAF klasörü: $uri',
-            );
-          }
-        },
-      ),
-      StudyReaderScreen(bundle: _bundle),
-      LmsAndDeadlinesScreen(
-        universities: _universities,
-        selectedUniversity: _selectedUniversity,
-        announcements: <LmsAnnouncement>[
-          LmsAnnouncement(
-            announcementId: 'ann-1',
-            title: 'Hafta 10 Slaytları Yüklendi',
-            body: 'Laplace dönüşümü slaytları CATS üzerinden paylaşıldı.',
-            course: _bundle.courseName,
-            publishedAt: DateTime.now().toUtc(),
-          ),
-        ],
-        deadlines: _bundle.deadlines,
-        onSelectUniversity: (UniversityConfig u) {
-          setState(() {
-            _selectedUniversity = u;
-          });
-        },
-        onOpenWebViewLogin: _renewLmsSession,
-      ),
-      ExamStudioScreen(
-        courseName: _bundle.courseName,
-        questions: const <MockExamQuestion>[
-          MockExamQuestion(
-            questionId: 'q1',
-            topic: 'İntegral Çarpanı',
-            sourceTag: 'confused_red',
-            points: 50,
-            prompt: "y' + 2y = 0 denkleminin genel çözümündeki üslü terim nedir?",
-            expectedAnswer: 'e^(-2x)',
-          ),
-          MockExamQuestion(
-            questionId: 'q2',
-            topic: 'Standart Form Tuzağı',
-            sourceTag: 'exam_yellow',
-            points: 50,
-            prompt: "xy' + y = x denklemini standart forma getirmek için neye böleriz?",
-            expectedAnswer: 'x',
-          ),
-        ],
-        podcastPreviewScript:
-            'Merhaba! Bugünkü Diferansiyel Denklemler dersinde integral çarpanı ile 1. mertebe lineer denklemleri çözdük...',
-      ),
-    ];
-
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'StudySync',
+      debugShowCheckedModeBanner: false,
       theme: StudySyncTheme.light(),
       darkTheme: StudySyncTheme.dark(),
-      home: Scaffold(
-        appBar: AppBar(
-          title: const Text('StudySync'),
-          actions: <Widget>[
-            IconButton(
-              tooltip: 'Kuyruğa Örnek Not Ekle',
-              onPressed: () {
-                setState(() {
-                  _queue.enqueue(
-                    id: 'note-${_queue.items.length + 1}',
-                    filePath: '/storage/notes/ders.nsa',
-                    courseName: _bundle.courseName,
-                  );
-                });
-              },
-              icon: const Icon(Icons.note_add_outlined),
-            ),
-          ],
-        ),
-        body: screens[_currentTab],
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _currentTab,
-          onDestinationSelected: (int index) {
-            setState(() {
-              _currentTab = index;
-            });
-          },
-          destinations: const <NavigationDestination>[
-            NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              label: 'Ana Sayfa',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.menu_book_outlined),
-              label: 'Çalışma Paketi',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.school_outlined),
-              label: 'LMS & Takvim',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.quiz_outlined),
-              label: 'Sınav Stüdyosu',
-            ),
-          ],
-        ),
+      themeMode: _themeMode,
+      home: Builder(
+        builder: (BuildContext innerContext) {
+          final ed = StudySyncTheme.colorsOf(innerContext);
+          return LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final isTablet = constraints.maxWidth >= 760;
+              return Scaffold(
+                appBar: AppBar(
+                  title: const Text('StudySync'),
+                  bottom: PreferredSize(
+                    preferredSize: const Size.fromHeight(1),
+                    child: Divider(color: ed.hairline, height: 1),
+                  ),
+                  actions: <Widget>[
+                    TextButton.icon(
+                      onPressed: () => _openPasteSheet(),
+                      icon: const Icon(Icons.content_paste_outlined, size: 17),
+                      label: const Text('Yanıt Yapıştır'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+                body: SafeArea(
+                  child: isTablet
+                      ? Row(
+                          children: <Widget>[
+                            NavigationRail(
+                              backgroundColor: ed.sidebar,
+                              selectedIndex: _currentTab,
+                              labelType: NavigationRailLabelType.all,
+                              indicatorColor:
+                                  ed.accent.withValues(alpha: 0.14),
+                              selectedIconTheme:
+                                  IconThemeData(color: ed.accent),
+                              selectedLabelTextStyle: TextStyle(
+                                color: ed.accent,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                              ),
+                              unselectedLabelTextStyle: TextStyle(
+                                color: ed.inkMuted,
+                                fontSize: 12,
+                              ),
+                              onDestinationSelected: (int idx) {
+                                setState(() {
+                                  _currentTab = idx;
+                                });
+                              },
+                              destinations: const <NavigationRailDestination>[
+                                NavigationRailDestination(
+                                  icon: Icon(Icons.menu_book_outlined),
+                                  selectedIcon: Icon(Icons.menu_book),
+                                  label: Text('Notlar'),
+                                ),
+                                NavigationRailDestination(
+                                  icon: Icon(Icons.article_outlined),
+                                  selectedIcon: Icon(Icons.article),
+                                  label: Text('Özetler'),
+                                ),
+                                NavigationRailDestination(
+                                  icon: Icon(Icons.school_outlined),
+                                  selectedIcon: Icon(Icons.school),
+                                  label: Text('LMS & Sınav'),
+                                ),
+                                NavigationRailDestination(
+                                  icon: Icon(Icons.tune_outlined),
+                                  selectedIcon: Icon(Icons.tune),
+                                  label: Text('Ayarlar'),
+                                ),
+                              ],
+                            ),
+                            VerticalDivider(
+                              width: 1,
+                              thickness: 1,
+                              color: ed.hairline,
+                            ),
+                            Expanded(child: _buildBody()),
+                          ],
+                        )
+                      : _buildBody(),
+                ),
+                bottomNavigationBar: isTablet
+                    ? null
+                    : NavigationBar(
+                        backgroundColor: ed.sidebar,
+                        selectedIndex: _currentTab,
+                        onDestinationSelected: (int idx) {
+                          setState(() {
+                            _currentTab = idx;
+                          });
+                        },
+                        destinations: const <NavigationDestination>[
+                          NavigationDestination(
+                            icon: Icon(Icons.menu_book_outlined),
+                            selectedIcon: Icon(Icons.menu_book),
+                            label: 'Notlar',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.article_outlined),
+                            selectedIcon: Icon(Icons.article),
+                            label: 'Özetler',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.school_outlined),
+                            selectedIcon: Icon(Icons.school),
+                            label: 'LMS & Sınav',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.tune_outlined),
+                            selectedIcon: Icon(Icons.tune),
+                            label: 'Ayarlar',
+                          ),
+                        ],
+                      ),
+              );
+            },
+          );
+        },
       ),
     );
   }

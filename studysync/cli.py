@@ -395,5 +395,24 @@ def cmd_serve(host: str, port: int) -> None:
     uvicorn.run("studysync.api.app:app", host=host, port=port, reload=False)
 
 
+@cli.command("mcp")
+@click.option("--workspace-dir", default=None, help="Özel çalışma alanı klasörü (varsayılan ~/.studysync)")
+def cmd_mcp(workspace_dir: str | None) -> None:
+    """Antigravity / IDE istemcileri için stdio JSON-RPC 2.0 MCP sunucusunu başlatır."""
+    from studysync.mcp_server import run_stdio_server
+    from studysync.storage.workspace_store import WorkspaceStore
+
+    store = WorkspaceStore(workspace_dir) if workspace_dir else WorkspaceStore()
+    run_stdio_server(store)
+
+
+@cli.command("mcp-config")
+def cmd_mcp_config() -> None:
+    """Antigravity / Claude Desktop için hazır mcpServers JSON yapılandırmasını yazdırır."""
+    from studysync.mcp_server import generate_mcp_client_config
+
+    click.echo(json.dumps(generate_mcp_client_config(), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     cli()

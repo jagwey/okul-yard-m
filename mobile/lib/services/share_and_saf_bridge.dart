@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 
-/// Android Share Target (`ACTION_SEND`), SAF Klasör Seçici ve WebView oturum köprüsü.
+import '../models/studysync_models.dart';
+
+/// Android Share Target, Dosya/SAF Seçici, Native Parser ve WebView köprüsü.
 class ShareAndSafBridge {
   ShareAndSafBridge({
     MethodChannel? filesChannel,
@@ -25,11 +29,58 @@ class ShareAndSafBridge {
     }
   }
 
+  Future<String?> pickNoteFile() async {
+    try {
+      return await _filesChannel.invokeMethod<String>('pickNoteFile');
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<String?> pickSafDirectory() async {
     try {
       return await _filesChannel.invokeMethod<String>('pickSafDirectory');
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  Future<List<String>> scanSafDirectory(String treeUri) async {
+    try {
+      final res = await _filesChannel.invokeMethod<List<dynamic>>(
+        'scanSafDirectory',
+        <String, String>{'treeUri': treeUri},
+      );
+      return (res ?? const <dynamic>[])
+          .map((dynamic e) => e.toString())
+          .toList();
+    } on MissingPluginException {
+      return const <String>[];
+    }
+  }
+
+  Future<ParsedNotebook?> parseNoteFile(String filePath) async {
+    try {
+      final rawJson = await _filesChannel.invokeMethod<String>(
+        'parseNoteFile',
+        <String, String>{'filePath': filePath},
+      );
+      if (rawJson == null || rawJson.trim().isEmpty) return null;
+      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+      return ParsedNotebook.fromJson(decoded);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> shareText(String text, {String subject = 'StudySync'}) async {
+    try {
+      await _filesChannel.invokeMethod<bool>(
+        'shareText',
+        <String, String>{'text': text, 'subject': subject},
+      );
+    } on MissingPluginException {
+      // Masaüstü/test ortamı
     }
   }
 
@@ -43,6 +94,21 @@ class ShareAndSafBridge {
         <String, String>{'loginUrl': loginUrl, 'baseUrl': baseUrl},
       );
       return cookies ?? '';
+    } on MissingPluginException {
+      return '';
+    }
+  }
+
+  Future<String> openWebWorkspace({
+    required String url,
+    String title = 'Gemini / NotebookLM',
+  }) async {
+    try {
+      final clip = await _webViewChannel.invokeMethod<String>(
+        'openWebWorkspace',
+        <String, String>{'url': url, 'title': title},
+      );
+      return clip ?? '';
     } on MissingPluginException {
       return '';
     }

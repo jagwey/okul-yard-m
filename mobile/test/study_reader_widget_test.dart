@@ -2,55 +2,242 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:studysync_mobile/main.dart';
+import 'package:studysync_mobile/models/studysync_models.dart';
+import 'package:studysync_mobile/services/local_tts_service.dart';
+import 'package:studysync_mobile/services/local_workspace_store.dart';
+import 'package:studysync_mobile/services/secure_vault.dart';
+import 'package:studysync_mobile/services/share_and_saf_bridge.dart';
+
+class _NoopShareBridge extends ShareAndSafBridge {
+  @override
+  Future<List<String>> consumeSharedFiles() async => const <String>[];
+
+  @override
+  Future<String?> pickNoteFile() async => null;
+
+  @override
+  Future<String?> pickSafDirectory() async => null;
+
+  @override
+  Future<List<String>> scanSafDirectory(String treeUri) async =>
+      const <String>[];
+
+  @override
+  Future<ParsedNotebook?> parseNoteFile(String filePath) async => null;
+
+  @override
+  Future<void> shareText(String text, {String subject = 'StudySync'}) async {}
+
+  @override
+  Future<String> openLmsLoginWebView({
+    required String loginUrl,
+    required String baseUrl,
+  }) async =>
+      '';
+
+  @override
+  Future<String> openWebWorkspace({
+    required String url,
+    String title = 'Gemini / NotebookLM',
+  }) async =>
+      '';
+
+  @override
+  Future<String> getCookiesForUrl(String url) async => '';
+}
+
+class _NoopTtsService extends LocalTtsService {
+  @override
+  Future<void> speak(String text) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+StudyBundle _sampleBundle() {
+  return StudyBundle(
+    id: 'bundle-mat201',
+    courseName: 'Diferansiyel Denklemler',
+    provider: 'gemini_api',
+    generatedAt: DateTime.utc(2026, 12, 7),
+    feynmanSummary: const <String>[
+      'İntegral çarpanı ile doğrusal denklem tam türeve dönüşür.',
+    ],
+    socraticHomeworks: const <SocraticHomework>[
+      SocraticHomework(
+        sourcePage: 2,
+        problemSummary: "y' + 2y = e^x çözünüz",
+        hint1Method: 'İntegral çarpanı kullan',
+        hint2FirstStep: 'mu(x) = e^(2x) çarpımı',
+        fullSolutionLatex: r'y(x) = \frac{1}{3}e^x + Ce^{-2x}',
+      ),
+    ],
+    activeRecallCards: const <ActiveRecallCard>[
+      ActiveRecallCard(
+        front: 'mu(x) formülü nedir?',
+        back: 'exp(integral P(x)dx)',
+      ),
+      ActiveRecallCard(
+        front: 'Homojen çözüm nedir?',
+        back: 'Sağ taraf sıfırken bulunan genel çözümdür.',
+      ),
+    ],
+  );
+}
 
 void main() {
   testWidgets(
-    'StudySyncApp Sokratik ipucu, Flashcard çevirme, sekmeler ve 401 yenileme bannerını doğrular',
-    (WidgetTester tester) async {
-      await tester.pumpWidget(
-        const StudySyncApp(initialAuthExpired: true),
-      );
-      await tester.pumpAndSettle();
+      'Tablet split-view layout renders NavigationRail, Socratic hints, and persistent flashcard mastery',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
 
-      // Ana sayfada 401 Oturum Yenile bannerı görünmeli
-      expect(find.byKey(const Key('renew-lms-btn')), findsOneWidget);
-      expect(find.textContaining('401 Oturum Süresi Doldu'), findsOneWidget);
+    final storage = InMemoryLocalStorage();
+    final vault = InMemorySecureVault();
 
-      // Çalışma Paketi sekmesine geç
-      await tester.tap(find.text('Çalışma Paketi'));
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      StudySyncApp(
+        storageBackend: storage,
+        secureVault: vault,
+        bridge: _NoopShareBridge(),
+        ttsService: _NoopTtsService(),
+        initialBundle: _sampleBundle(),
+        initialTab: 1,
+        showOnboardingIfNeeded: false,
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      // Sokratik İpucu 1 açılmadan önce hint metni gizli, görünür alana kaydırılıp tıklanınca görünür
-      expect(find.textContaining('İntegral çarpanı yöntemini kullanın'), findsNothing);
-      await tester.ensureVisible(find.byKey(const Key('hw-0-hint1')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('hw-0-hint1')));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('İntegral çarpanı yöntemini kullanın'), findsOneWidget);
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('Diferansiyel Denklemler'), findsWidgets);
 
-      // Active Recall Flashcard'a kaydır ve çevir
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('flashcard-0')),
-        200.0,
-      );
-      await tester.ensureVisible(find.byKey(const Key('flashcard-0')));
-      await tester.pumpAndSettle();
-      expect(find.text('SORU'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('flashcard-0')));
-      await tester.pumpAndSettle();
-      expect(find.text('CEVAP'), findsOneWidget);
-      expect(find.text('mu(x) = exp(integral P(x) dx)'), findsOneWidget);
-      expect(find.textContaining('Denklem standart formda'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('hw-0-hint1')));
+    await tester.tap(find.byKey(const Key('hw-0-hint1')));
+    await tester.pumpAndSettle();
+    expect(find.text('İntegral çarpanı kullan'), findsOneWidget);
 
-      // LMS & Takvim sekmesine geç (taşma olmadan açılmalı)
-      await tester.tap(find.text('LMS & Takvim'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Üniversite LMS Yapılandırması'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('flashcard-0')));
+    await tester.tap(find.byKey(const Key('flashcard-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('CEVAP'), findsOneWidget);
 
-      // Sınav Stüdyosu sekmesine geç
-      await tester.tap(find.text('Sınav Stüdyosu'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Vize / Final Karma Deneme Sınavı'), findsOneWidget);
-    },
-  );
+    await tester.ensureVisible(find.byKey(const Key('flashcard-known-btn')));
+    await tester.tap(find.byKey(const Key('flashcard-known-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2 öğrenildi'), findsOneWidget);
+
+    final verifyStore = LocalWorkspaceStore(backend: storage);
+    await verifyStore.load();
+    expect(
+      verifyStore.getFlashcardMastery('bundle-mat201_card_0'),
+      FlashcardMastery.known,
+    );
+  });
+
+  testWidgets('Paste-and-ingest modal parses JSON and saves new StudyBundle',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final storage = InMemoryLocalStorage();
+    await tester.pumpWidget(
+      StudySyncApp(
+        storageBackend: storage,
+        secureVault: InMemorySecureVault(),
+        bridge: _NoopShareBridge(),
+        ttsService: _NoopTtsService(),
+        showOnboardingIfNeeded: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Yanıt Yapıştır').first);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('paste-json-field')),
+      '{"course_name":"Veri Yapıları","feynman_summary":["B-Ağaçları dengelidir."]}',
+    );
+    await tester.tap(find.byKey(const Key('ingest-save-btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Veri Yapıları'), findsWidgets);
+    expect(find.text('B-Ağaçları dengelidir.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Phone 412x915 shows NavigationBar, LMS expired recovery, and Exam Studio without overflow',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      StudySyncApp(
+        storageBackend: InMemoryLocalStorage(),
+        secureVault: InMemorySecureVault(),
+        bridge: _NoopShareBridge(),
+        ttsService: _NoopTtsService(),
+        initialBundle: _sampleBundle(),
+        initialTab: 2,
+        initialAuthExpired: true,
+        showOnboardingIfNeeded: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byKey(const Key('renew-lms-btn')), findsOneWidget);
+
+    await tester.tap(find.text('Sınav Stüdyosu'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('grade-exam-btn')), findsOneWidget);
+  });
+
+  testWidgets('Settings screen saves Gemini key into injected SecureVault',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final vault = InMemorySecureVault();
+    await tester.pumpWidget(
+      StudySyncApp(
+        storageBackend: InMemoryLocalStorage(),
+        secureVault: vault,
+        bridge: _NoopShareBridge(),
+        ttsService: _NoopTtsService(),
+        initialTab: 3,
+        showOnboardingIfNeeded: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('gemini-key-field')),
+      'AIzaSyMockTabletKey',
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('save-vault-btn')),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.byKey(const Key('save-vault-btn')));
+    await tester.pumpAndSettle();
+
+    expect(await vault.getSecret('gemini_api_key'), 'AIzaSyMockTabletKey');
+  });
 }

@@ -185,6 +185,8 @@ pip install -e ".[all]"   # google-genai, pypdfium2, sympy
 | `notify-telegram` | Ders özetini ve ek dosyaları Telegram botuna atar | `studysync notify-telegram study_bundle.json --token ... --chat-id ...` |
 | `universities` | Kayıtlı tüm üniversite LMS şablonlarını listeler | `studysync universities` |
 | `serve` | Stateless FastAPI ve Web Dashboard'u başlatır | `studysync serve --port 8000` |
+| `mcp` | Antigravity / IDE istemcileri için stdio JSON-RPC 2.0 MCP sunucusu açar | `studysync mcp` |
+| `mcp-config` | Antigravity / Claude Desktop için `mcpServers` JSON şeması basar | `studysync mcp-config` |
 
 ---
 
@@ -205,21 +207,27 @@ pip install -e ".[all]"   # google-genai, pypdfium2, sympy
 
 ---
 
-## 10. Flutter Mobil İstemci & Android Native Köprü (`mobile/`)
+## 10. Android Tablet APK Kurulumu (`mobile/`) & Opsiyonel Antigravity MCP
 
-`mobile/` dizini Flutter 3.50+ (Dart 3.14) ile geliştirilmiş sıfır harici `pub.dev` bağımlılıklı istemcidir:
-- **Android Native Katman ([MainActivity.kt](mobile/android/app/src/main/kotlin/com/studysync/app/MainActivity.kt)):**
-  - `com.studysync/keystore`: `AndroidKeyStore` (AES-256-GCM) ile cihaz içi şifreli çerez ve API anahtarı kasası.
-  - `com.studysync/files`: Noteshelf/Goodnotes/Samsung Notes için `ACTION_SEND` Paylaşım Hedefi + `ACTION_OPEN_DOCUMENT_TREE` SAF klasör seçici.
-  - `com.studysync/lms_webview`: In-App WebView ile üniversite portalına giriş ve `CookieManager` çerez aktarımı.
-- **4 Sekmeli Arayüz:** *Ana Sayfa* (`401 Oturum Yenile` uyarı şeridi & hızlı AI eylemleri), *Çalışma Paketi* (Sokratik açılır ipuçları & dokunarak çevrilen flashcard'lar), *LMS & Takvim* (üniversite seçici & teslim geri sayımı), *Sınav Stüdyosu* (deneme sınavı & podcast kartı).
+### Android Tablet Standalone `.apk` (Sunucusuz)
+
+Tablet uygulaması hiçbir PC veya arka uç sunucusu olmadan tek başına çalışır:
+- **Editorial Academic Paper Tasarımı:** Warm Paper (`#F7F5F0`) / Warm Charcoal (`#141413`) renk paleti, `NavigationRail` + Split-View (`>= 760dp`) okuma kolonu ve 3px sol kenar anlamsal işaretçileri.
+- **Doğrudan Tablet İşleme ([NoteParserEngine.kt](mobile/android/app/src/main/kotlin/com/studysync/app/NoteParserEngine.kt)):** `.nsa`, `.pdf` (`PdfRenderer`) ve `.goodnotes` notlarını doğrudan Android içinde ayrıştırır; `AndroidKeyStore` AES-GCM kasası (`com.studysync/keystore`), kalıcı yerel depo (`com.studysync/storage`), Türkçe çevrimdışı sesli okuma (`tr-TR` TTS) ve In-App WebView (`Panoyu Aktar` + 7 Türkiye üniversitesi LMS oturum yenileme) içerir.
+- **Otomatik APK İndirme (GitHub Actions):**
+  1. GitHub deposunun **Actions → Build StudySync Tablet APK** iş akışına girin (`.github/workflows/build-apk.yml`).
+  2. En son yeşil çalıştırmadaki **Artifacts → `StudySync-Tablet-APK`** arşivini indirip içindeki `app-release.apk` dosyasını Android tabletinize kurun.
+  3. Noteshelf veya dosya yöneticisinden *"Paylaş → StudySync"* ile not gönderip doğrudan kullanmaya başlayın.
+
+### Opsiyonel PC Deposu & Antigravity MCP Entegrasyonu
+
+Bilgisayarındaki Antigravity, Claude Desktop veya Cursor ajanı üzerinden yerel notlarınıza (`~/.studysync/workspace.db`) bağlanmak için hazır `mcpServers` yapılandırmasını üretebilirsiniz:
 
 ```bash
-cd mobile
-flutter pub get
-flutter analyze
-flutter test
+python3 -m studysync.cli mcp-config
 ```
+
+Sunulan 8 saf stdlib MCP aracı: `studysync_parse_note`, `studysync_list_notes`, `studysync_build_student_pack`, `studysync_ingest_ai_output`, `studysync_push_notebooklm`, `studysync_verify_math`, `studysync_generate_exam`, `studysync_workspace_stats`.
 
 ---
 
@@ -227,9 +235,11 @@ flutter test
 
 ```text
 okul-yard-m/
-├── .github/workflows/ci.yml     # Python + Flutter otomatik CI
+├── .github/workflows/
+│   ├── ci.yml                   # Python + Flutter analiz ve test CI
+│   └── build-apk.yml            # Otomatik Android Tablet Release APK derleyici
 ├── docs/                        # ARCHITECTURE.md ve STUDYSYNC_PROMPT_V2.md
-├── mobile/                      # Flutter mobil istemci + Android Kotlin köprüleri
+├── mobile/                      # Sunucusuz Android Tablet Flutter + Kotlin uygulaması
 ├── studysync/
 │   ├── ai/                      # Gemini, Gemini Notebook API, Student Pack, Ollama
 │   ├── api/                     # Stateless FastAPI + gömülü Web Dashboard
@@ -238,6 +248,8 @@ okul-yard-m/
 │   ├── lms_adapters/            # Sakai/CATS, Moodle, Canvas, Generic HTML
 │   ├── outputs/                 # Markdown/Typst, Anki TSV, ICS, Türkçe Podcast
 │   ├── parsers/                 # Noteshelf (.nsa), PDF, Goodnotes + HSV renk motoru
+│   ├── storage/                 # SQLite ~/.studysync/workspace.db + 0600 secrets.json
+│   ├── mcp_server.py            # Saf stdlib stdio JSON-RPC 2.0 MCP sunucusu
 │   ├── cli.py                   # Click CLI
 │   ├── config.py                # HSV renk kuralları & ayarlar
 │   └── models.py                # Pydantic v2 veri modelleri
@@ -251,5 +263,6 @@ okul-yard-m/
 python3 -m unittest discover -s tests -v
 python3 -m compileall -q studysync tests
 PYTHONPATH=. python3 -m studysync.cli universities
+PYTHONPATH=. python3 -m studysync.cli mcp-config
 cd mobile && flutter pub get && flutter analyze && flutter test
 ```
