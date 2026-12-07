@@ -1028,3 +1028,232 @@ class AppSettings {
         'onboarding_completed': onboardingCompleted,
       };
 }
+
+enum AutomationSource {
+  safFolder,
+  googleDrive;
+
+  static AutomationSource fromName(String? raw) {
+    return AutomationSource.values.firstWhere(
+      (AutomationSource s) => s.name == raw,
+      orElse: () => AutomationSource.safFolder,
+    );
+  }
+
+  String get turkishLabel {
+    switch (this) {
+      case AutomationSource.safFolder:
+        return 'Cihaz Klasörü (SAF)';
+      case AutomationSource.googleDrive:
+        return 'Google Drive (GoodNotes)';
+    }
+  }
+}
+
+enum AutomationAction {
+  importOnly,
+  importAndGemini,
+  importAndNotebookLm;
+
+  static AutomationAction fromName(String? raw) {
+    return AutomationAction.values.firstWhere(
+      (AutomationAction a) => a.name == raw,
+      orElse: () => AutomationAction.importOnly,
+    );
+  }
+
+  String get turkishLabel {
+    switch (this) {
+      case AutomationAction.importOnly:
+        return 'Sadece İçe Aktar';
+      case AutomationAction.importAndGemini:
+        return 'İçe Aktar + Gemini Özetle';
+      case AutomationAction.importAndNotebookLm:
+        return 'İçe Aktar + NotebookLM';
+    }
+  }
+}
+
+String normalizeTurkishForMatch(String input) {
+  final buf = StringBuffer();
+  for (final int rune in input.runes) {
+    switch (rune) {
+      case 0x0130: // İ
+      case 0x0131: // ı
+      case 0x0049: // I
+      case 0x0069: // i
+        buf.write('i');
+      case 0x00D6: // Ö
+      case 0x00F6: // ö
+        buf.write('o');
+      case 0x00DC: // Ü
+      case 0x00FC: // ü
+        buf.write('u');
+      case 0x00C7: // Ç
+      case 0x00E7: // ç
+        buf.write('c');
+      case 0x015E: // Ş
+      case 0x015F: // ş
+        buf.write('s');
+      case 0x011E: // Ğ
+      case 0x011F: // ğ
+        buf.write('g');
+      default:
+        buf.write(String.fromCharCode(rune).toLowerCase());
+    }
+  }
+  return buf.toString();
+}
+
+class NoteAutomationRule {
+  const NoteAutomationRule({
+    required this.id,
+    required this.name,
+    this.keywordFilter = '',
+    this.source = AutomationSource.safFolder,
+    this.driveFolderName = 'GoodNotes',
+    this.hour = 21,
+    this.minute = 0,
+    this.weekdays = const <int>[1, 2, 3, 4, 5, 6, 7],
+    this.action = AutomationAction.importOnly,
+    this.enabled = true,
+    this.lastRunAt,
+    this.lastRunSummary,
+    this.importedCount = 0,
+  });
+
+  final String id;
+  final String name;
+  final String keywordFilter;
+  final AutomationSource source;
+  final String driveFolderName;
+  final int hour;
+  final int minute;
+  final List<int> weekdays; // 1=Pazartesi .. 7=Pazar
+  final AutomationAction action;
+  final bool enabled;
+  final DateTime? lastRunAt;
+  final String? lastRunSummary;
+  final int importedCount;
+
+  bool matchesPath(String pathOrName) {
+    final rawFilter = keywordFilter.trim();
+    if (rawFilter.isEmpty) return true;
+    final normTarget = normalizeTurkishForMatch(pathOrName);
+    final tokens = rawFilter
+        .split(RegExp(r'[,;|]'))
+        .map((String s) => normalizeTurkishForMatch(s.trim()))
+        .where((String s) => s.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return true;
+    return tokens.any((String tok) => normTarget.contains(tok));
+  }
+
+  String get timeLabel {
+    final hh = hour.toString().padLeft(2, '0');
+    final mm = minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String get scheduleLabel {
+    final sorted = weekdays.toSet().toList()..sort();
+    if (sorted.length == 7) {
+      return 'Her gün $timeLabel';
+    }
+    if (sorted.length == 5 &&
+        sorted.first == 1 &&
+        sorted.last == 5) {
+      return 'Hafta içi $timeLabel';
+    }
+    if (sorted.length == 2 && sorted.contains(6) && sorted.contains(7)) {
+      return 'Hafta sonu $timeLabel';
+    }
+    const dayNames = <int, String>{
+      1: 'Pzt',
+      2: 'Sal',
+      3: 'Çar',
+      4: 'Per',
+      5: 'Cum',
+      6: 'Cmt',
+      7: 'Paz',
+    };
+    final daysStr = sorted
+        .map((int d) => dayNames[d] ?? '')
+        .where((String s) => s.isNotEmpty)
+        .join(', ');
+    return daysStr.isEmpty ? 'Her gün $timeLabel' : '$daysStr · $timeLabel';
+  }
+
+  NoteAutomationRule copyWith({
+    String? name,
+    String? keywordFilter,
+    AutomationSource? source,
+    String? driveFolderName,
+    int? hour,
+    int? minute,
+    List<int>? weekdays,
+    AutomationAction? action,
+    bool? enabled,
+    DateTime? lastRunAt,
+    String? lastRunSummary,
+    int? importedCount,
+  }) {
+    return NoteAutomationRule(
+      id: id,
+      name: name ?? this.name,
+      keywordFilter: keywordFilter ?? this.keywordFilter,
+      source: source ?? this.source,
+      driveFolderName: driveFolderName ?? this.driveFolderName,
+      hour: hour ?? this.hour,
+      minute: minute ?? this.minute,
+      weekdays: weekdays ?? this.weekdays,
+      action: action ?? this.action,
+      enabled: enabled ?? this.enabled,
+      lastRunAt: lastRunAt ?? this.lastRunAt,
+      lastRunSummary: lastRunSummary ?? this.lastRunSummary,
+      importedCount: importedCount ?? this.importedCount,
+    );
+  }
+
+  factory NoteAutomationRule.fromJson(Map<String, dynamic> json) {
+    final rawDays = (json['weekdays'] as List<dynamic>? ?? const <dynamic>[])
+        .map((dynamic e) => (e as num?)?.toInt())
+        .whereType<int>()
+        .where((int d) => d >= 1 && d <= 7)
+        .toList();
+    return NoteAutomationRule(
+      id: json['id'] as String? ?? 'auto-1',
+      name: json['name'] as String? ?? 'Otomatik Not',
+      keywordFilter: json['keyword_filter'] as String? ?? '',
+      source: AutomationSource.fromName(json['source'] as String?),
+      driveFolderName: json['drive_folder_name'] as String? ?? 'GoodNotes',
+      hour: ((json['hour'] as num?)?.toInt() ?? 21).clamp(0, 23),
+      minute: ((json['minute'] as num?)?.toInt() ?? 0).clamp(0, 59),
+      weekdays: rawDays.isEmpty ? const <int>[1, 2, 3, 4, 5, 6, 7] : rawDays,
+      action: AutomationAction.fromName(json['action'] as String?),
+      enabled: json['enabled'] as bool? ?? true,
+      lastRunAt: json['last_run_at'] is String
+          ? DateTime.tryParse(json['last_run_at'] as String)
+          : null,
+      lastRunSummary: json['last_run_summary'] as String?,
+      importedCount: (json['imported_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'keyword_filter': keywordFilter,
+        'source': source.name,
+        'drive_folder_name': driveFolderName,
+        'hour': hour,
+        'minute': minute,
+        'weekdays': weekdays,
+        'action': action.name,
+        'enabled': enabled,
+        if (lastRunAt != null) 'last_run_at': lastRunAt!.toIso8601String(),
+        if (lastRunSummary != null) 'last_run_summary': lastRunSummary,
+        'imported_count': importedCount,
+      };
+}
+

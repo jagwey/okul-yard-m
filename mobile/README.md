@@ -12,6 +12,7 @@ StudySync'in PC veya arka uç sunucusu gerektirmeden doğrudan **Android Tablet*
   - **Google NotebookLM:** `DirectNotebookLmClient` resmi `notebook.googleapis.com/v1` API'siyle kaynak ekler ve In-App WebView (`Panoyu Aktar`) ile tek dokunuşta geri aktarım sağlar.
   - **API Anahtarsız Web + Panoyu Yapıştır:** Gemini/NotebookLM web çıktısını doğrudan yapıştırarak etkileşimli Sokratik okuyucuya ve Anki destesine dönüştürür (`LocalBundleParser`).
 - **On-Device LMS & Deneme Sınavı:** 7 Türkiye üniversitesi ön tanımlı WebView girişi, `401` tek dokunuşta oturum kurtarma, işaretlenebilir teslim listesi ve saf Dart özyinelemeli matematik doğrulayıcılı (`LocalMathVerifier`) Vize/Final Stüdyosu.
+- **Zamanlanmış Goodnotes / Not Otomasyonu (`AutomationScheduler.kt`):** Türkçe komutla (*"Her gün 21:00'de Goodnotes'tan Soyut notlarını al"*) belirlenen saat ve günlerde SAF klasöründen (alt klasörler dahil) veya Google Drive GoodNotes yedeğinden yalnızca seçili dersin notlarını otomatik toplar ve arka planda bildirir.
 - **Çevrimdışı Türkçe Sesli Özet:** Android `TextToSpeech` (`tr-TR`) ile ders özetlerini sesli okur (`LocalTtsService`).
 
 ## APK İndirme veya Yerel Derleme

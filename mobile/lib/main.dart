@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'models/studysync_models.dart';
+import 'screens/automations_sheet.dart';
 import 'screens/lms_and_deadlines_screen.dart';
 import 'screens/notes_workspace_screen.dart';
 import 'screens/onboarding_dialog.dart';
@@ -14,6 +15,7 @@ import 'services/direct_gemini_client.dart';
 import 'services/direct_notebooklm_client.dart';
 import 'services/local_tts_service.dart';
 import 'services/local_workspace_store.dart';
+import 'services/note_automation_service.dart';
 import 'services/on_device_lms_fetcher.dart';
 import 'services/secure_vault.dart';
 import 'services/share_and_saf_bridge.dart';
@@ -36,6 +38,7 @@ class StudySyncApp extends StatefulWidget {
     this.initialAuthExpired = false,
     this.initialTab = 0,
     this.showOnboardingIfNeeded = true,
+    this.enableForegroundScheduler = true,
   });
 
   final LocalStorageBackend? storageBackend;
@@ -48,6 +51,7 @@ class StudySyncApp extends StatefulWidget {
   final bool initialAuthExpired;
   final int initialTab;
   final bool showOnboardingIfNeeded;
+  final bool enableForegroundScheduler;
 
   @override
   State<StudySyncApp> createState() => _StudySyncAppState();
@@ -61,7 +65,12 @@ class _StudySyncAppState extends State<StudySyncApp> {
   late final LocalTtsService _ttsService;
   late final DirectGeminiClient _geminiClient;
   late final DirectNotebookLmClient _notebookLmClient;
+  late final DirectGoogleDriveClient _driveClient;
+  late final NoteAutomationRunner _automationRunner;
   late final OnDeviceLmsFetcher _lmsFetcher;
+
+  Timer? _schedulerTimer;
+  final Set<String> _executedMinuteKeys = <String>{};
 
   int _currentTab = 0;
   String? _activeNoteId;
@@ -79,8 +88,23 @@ class _StudySyncAppState extends State<StudySyncApp> {
     _ttsService = widget.ttsService ?? LocalTtsService();
     _geminiClient = DirectGeminiClient(executor: widget.httpExecutor);
     _notebookLmClient = DirectNotebookLmClient(executor: widget.httpExecutor);
+    _driveClient = DirectGoogleDriveClient(executor: widget.httpExecutor);
+    _automationRunner = NoteAutomationRunner(
+      store: _store,
+      bridge: _bridge,
+      vault: _vault,
+      geminiClient: _geminiClient,
+      notebookLmClient: _notebookLmClient,
+      driveClient: _driveClient,
+    );
     _lmsFetcher = OnDeviceLmsFetcher(executor: widget.httpExecutor);
     unawaited(_bootstrap());
+  }
+
+  @override
+  void dispose() {
+    _schedulerTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _bootstrap() async {
@@ -106,6 +130,15 @@ class _StudySyncAppState extends State<StudySyncApp> {
       }
     }
 
+    await _bridge.syncNativeAutomations(_store.automations);
+    if (widget.enableForegroundScheduler) {
+      _schedulerTimer?.cancel();
+      _schedulerTimer = Timer.periodic(
+        const Duration(minutes: 1),
+        (_) => unawaited(_tickAutomations()),
+      );
+    }
+
     if (!mounted) return;
     setState(() {
       _initialized = true;
@@ -128,6 +161,29 @@ class _StudySyncAppState extends State<StudySyncApp> {
           ),
         );
       });
+    }
+  }
+
+  Future<void> _tickAutomations() async {
+    final now = DateTime.now();
+    for (final NoteAutomationRule rule in _store.automations) {
+      if (!rule.enabled) continue;
+      if (!rule.weekdays.contains(now.weekday)) continue;
+      if (rule.hour != now.hour || rule.minute != now.minute) continue;
+      final runKey =
+          '${rule.id}_${now.year}-${now.month}-${now.day}_${now.hour}:${now.minute}';
+      if (_executedMinuteKeys.contains(runKey)) continue;
+      _executedMinuteKeys.add(runKey);
+      final res = await _automationRunner.runRule(rule);
+      if (!mounted) return;
+      if (res.lastImportedNoteId != null) {
+        _activeNoteId = res.lastImportedNoteId;
+      }
+      if (res.lastBundle != null) {
+        _activeBundleId = res.lastBundle!.effectiveId;
+        _activeExamBundleId = res.lastBundle!.effectiveId;
+      }
+      setState(() {});
     }
   }
 
@@ -164,6 +220,30 @@ class _StudySyncAppState extends State<StudySyncApp> {
     );
   }
 
+  Future<void> _openAutomationsSheet() async {
+    final dialogContext = _navigatorKey.currentContext;
+    if (dialogContext == null || !dialogContext.mounted) return;
+    await AutomationsSheet.show(
+      dialogContext,
+      store: _store,
+      bridge: _bridge,
+      runner: _automationRunner,
+      onWorkspaceUpdated: (AutomationRunResult? res) {
+        if (!mounted) return;
+        setState(() {
+          if (res?.lastImportedNoteId != null) {
+            _activeNoteId = res!.lastImportedNoteId;
+          }
+          final lastBundle = res?.lastBundle;
+          if (lastBundle != null) {
+            _activeBundleId = lastBundle.effectiveId;
+            _activeExamBundleId = lastBundle.effectiveId;
+          }
+        });
+      },
+    );
+  }
+
   void _refreshState() {
     if (!mounted) return;
     setState(() {});
@@ -195,6 +275,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
           },
           onStoreChanged: _refreshState,
           onOpenPasteSheet: _openPasteSheet,
+          onOpenAutomations: () => unawaited(_openAutomationsSheet()),
           onOpenSettings: () {
             setState(() {
               _currentTab = 3;
@@ -233,6 +314,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
           bridge: _bridge,
           onSettingsChanged: _refreshState,
           onDataChanged: _refreshState,
+          onOpenAutomations: () => unawaited(_openAutomationsSheet()),
         );
     }
   }

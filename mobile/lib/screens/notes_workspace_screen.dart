@@ -24,6 +24,7 @@ class NotesWorkspaceScreen extends StatefulWidget {
     required this.onStoreChanged,
     required this.onOpenPasteSheet,
     required this.onOpenSettings,
+    this.onOpenAutomations,
     this.initialSelectedNoteId,
   });
 
@@ -39,6 +40,7 @@ class NotesWorkspaceScreen extends StatefulWidget {
     String? initialText,
   }) onOpenPasteSheet;
   final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenAutomations;
   final String? initialSelectedNoteId;
 
   @override
@@ -425,6 +427,17 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
                 icon: const Icon(Icons.folder_open_outlined, size: 18),
                 label: const Text('Klasör Tara'),
               ),
+              if (widget.onOpenAutomations != null)
+                OutlinedButton.icon(
+                  key: const Key('open-automations-btn'),
+                  onPressed: _busy ? null : widget.onOpenAutomations,
+                  icon: const Icon(Icons.schedule_outlined, size: 18),
+                  label: Text(
+                    widget.store.automations.isEmpty
+                        ? 'Otomasyon'
+                        : 'Otomasyon (${widget.store.automations.length})',
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 4),

@@ -213,11 +213,10 @@ pip install -e ".[all]"   # google-genai, pypdfium2, sympy
 
 Tablet uygulaması hiçbir PC veya arka uç sunucusu olmadan tek başına çalışır:
 - **Editorial Academic Paper Tasarımı:** Warm Paper (`#F7F5F0`) / Warm Charcoal (`#141413`) renk paleti, `NavigationRail` + Split-View (`>= 760dp`) okuma kolonu ve 3px sol kenar anlamsal işaretçileri.
-- **Doğrudan Tablet İşleme ([NoteParserEngine.kt](mobile/android/app/src/main/kotlin/com/studysync/app/NoteParserEngine.kt)):** `.nsa`, `.pdf` (`PdfRenderer`) ve `.goodnotes` notlarını doğrudan Android içinde ayrıştırır; `AndroidKeyStore` AES-GCM kasası (`com.studysync/keystore`), kalıcı yerel depo (`com.studysync/storage`), Türkçe çevrimdışı sesli okuma (`tr-TR` TTS) ve In-App WebView (`Panoyu Aktar` + 7 Türkiye üniversitesi LMS oturum yenileme) içerir.
-- **Otomatik APK İndirme (GitHub Actions):**
-  1. GitHub deposunun **Actions → Build StudySync Tablet APK** iş akışına girin (`.github/workflows/build-apk.yml`).
-  2. En son yeşil çalıştırmadaki **Artifacts → `StudySync-Tablet-APK`** arşivini indirip içindeki `app-release.apk` dosyasını Android tabletinize kurun.
-  3. Noteshelf veya dosya yöneticisinden *"Paylaş → StudySync"* ile not gönderip doğrudan kullanmaya başlayın.
+- **Doğrudan Tablet İşleme ([NoteParserEngine.kt](mobile/android/app/src/main/kotlin/com/studysync/app/NoteParserEngine.kt)):** `.nsa`, `.pdf` (`PdfRenderer`) ve `.goodnotes` notlarını doğrudan Android içinde ayrıştırır; `AndroidKeyStore` AES-GCM kasası (`com.studysync/keystore`), kalıcı yerel depo (`com.studysync/storage`), Türkçe çevrimdışı sesli okuma (`tr-TR` TTS), zamanlanmış Goodnotes / SAF klasör otomasyonu ([AutomationScheduler.kt](mobile/android/app/src/main/kotlin/com/studysync/app/AutomationScheduler.kt)) ve In-App WebView (`Panoyu Aktar` + 7 Türkiye üniversitesi LMS oturum yenileme) içerir.
+- **Otomatik APK İndirme & Release (GitHub Actions):**
+  1. [GitHub Releases](https://github.com/jagwey/okul-yard-m/releases) sayfasından en güncel `StudySync-Tablet-v*.apk` dosyasını doğrudan indirip Android tabletinize kurabilirsiniz (veya **Actions → Build StudySync Tablet APK** altındaki `StudySync-Tablet-APK` yapıtını alın).
+  2. Noteshelf/Goodnotes'tan *"Paylaş → StudySync"* ile not gönderin ya da **Notlar → Otomasyon** üzerinden *"Her gün 21:00'de Goodnotes'tan Soyut notlarını al"* gibi kurallar tanımlayın.
 
 ### Opsiyonel PC Deposu & Antigravity MCP Entegrasyonu
 

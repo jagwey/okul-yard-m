@@ -17,6 +17,7 @@ class SettingsScreen extends StatefulWidget {
     required this.bridge,
     required this.onSettingsChanged,
     required this.onDataChanged,
+    this.onOpenAutomations,
   });
 
   final LocalWorkspaceStore store;
@@ -24,6 +25,7 @@ class SettingsScreen extends StatefulWidget {
   final ShareAndSafBridge bridge;
   final VoidCallback onSettingsChanged;
   final VoidCallback onDataChanged;
+  final VoidCallback? onOpenAutomations;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -33,10 +35,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _geminiKeyCtrl = TextEditingController();
   final TextEditingController _notebookTokenCtrl = TextEditingController();
   final TextEditingController _gcpProjectCtrl = TextEditingController();
+  final TextEditingController _driveTokenCtrl = TextEditingController();
   final TextEditingController _companionUrlCtrl = TextEditingController();
 
   bool _hideGemini = true;
   bool _hideToken = true;
+  bool _hideDrive = true;
   String? _statusMessage;
 
   @override
@@ -51,6 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _geminiKeyCtrl.dispose();
     _notebookTokenCtrl.dispose();
     _gcpProjectCtrl.dispose();
+    _driveTokenCtrl.dispose();
     _companionUrlCtrl.dispose();
     super.dispose();
   }
@@ -59,11 +64,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final g = await widget.vault.getSecret('gemini_api_key');
     final n = await widget.vault.getSecret('gemini_notebook_token');
     final p = await widget.vault.getSecret('gcp_project_id');
+    final d = await widget.vault.getSecret('google_drive_token');
     if (!mounted) return;
     setState(() {
       _geminiKeyCtrl.text = g ?? '';
       _notebookTokenCtrl.text = n ?? '';
       _gcpProjectCtrl.text = p ?? '';
+      _driveTokenCtrl.text = d ?? '';
     });
   }
 
@@ -71,6 +78,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final g = _geminiKeyCtrl.text.trim();
     final n = _notebookTokenCtrl.text.trim();
     final p = _gcpProjectCtrl.text.trim();
+    final d = _driveTokenCtrl.text.trim();
     final url = _companionUrlCtrl.text.trim();
 
     if (g.isNotEmpty) {
@@ -87,6 +95,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await widget.vault.putSecret('gcp_project_id', p);
     } else {
       await widget.vault.deleteSecret('gcp_project_id');
+    }
+    if (d.isNotEmpty) {
+      await widget.vault.putSecret('google_drive_token', d);
+    } else {
+      await widget.vault.deleteSecret('google_drive_token');
     }
 
     await widget.store.updateSettings(
@@ -364,6 +377,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 12),
             TextField(
+              controller: _driveTokenCtrl,
+              obscureText: _hideDrive,
+              decoration: InputDecoration(
+                labelText: 'Google Drive OAuth2 Erişim Jetonu (GoodNotes Yedek)',
+                filled: true,
+                fillColor: ed.surface,
+                suffixIcon: IconButton(
+                  onPressed: () {
+                    setState(() {
+                      _hideDrive = !_hideDrive;
+                    });
+                  },
+                  icon: Icon(
+                    _hideDrive
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 18,
+                  ),
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: ed.hairline),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
               controller: _companionUrlCtrl,
               decoration: InputDecoration(
                 labelText: 'Opsiyonel Masaüstü Companion URL (Örn: http://192.168.1.42:8765)',
@@ -376,14 +416,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.icon(
-                key: const Key('save-vault-btn'),
-                onPressed: _saveSecretsAndCompanion,
-                icon: const Icon(Icons.lock_outline, size: 17),
-                label: const Text('Anahtarları Kasaya Kaydet'),
-              ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: <Widget>[
+                FilledButton.icon(
+                  key: const Key('save-vault-btn'),
+                  onPressed: _saveSecretsAndCompanion,
+                  icon: const Icon(Icons.lock_outline, size: 17),
+                  label: const Text('Anahtarları Kasaya Kaydet'),
+                ),
+                if (widget.onOpenAutomations != null)
+                  OutlinedButton.icon(
+                    onPressed: widget.onOpenAutomations,
+                    icon: const Icon(Icons.schedule_outlined, size: 17),
+                    label: const Text('Not Otomasyonlarını Yönet'),
+                  ),
+              ],
             ),
             if (_statusMessage != null) ...<Widget>[
               const SizedBox(height: 12),

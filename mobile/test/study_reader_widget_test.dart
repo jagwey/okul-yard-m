@@ -19,11 +19,21 @@ class _NoopShareBridge extends ShareAndSafBridge {
   Future<String?> pickSafDirectory() async => null;
 
   @override
-  Future<List<String>> scanSafDirectory(String treeUri) async =>
+  Future<List<String>> scanSafDirectory(
+    String treeUri, {
+    String? keyword,
+  }) async =>
       const <String>[];
 
   @override
+  Future<String?> saveTempFile(String filename, String bytesBase64) async =>
+      null;
+
+  @override
   Future<ParsedNotebook?> parseNoteFile(String filePath) async => null;
+
+  @override
+  Future<void> syncNativeAutomations(List<NoteAutomationRule> rules) async {}
 
   @override
   Future<void> shareText(String text, {String subject = 'StudySync'}) async {}
@@ -239,5 +249,44 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(await vault.getSecret('gemini_api_key'), 'AIzaSyMockTabletKey');
+  });
+
+  testWidgets('Automations modal parses Turkish Soyut rule and persists it',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final storage = InMemoryLocalStorage();
+    await tester.pumpWidget(
+      StudySyncApp(
+        storageBackend: storage,
+        secureVault: InMemorySecureVault(),
+        bridge: _NoopShareBridge(),
+        ttsService: _NoopTtsService(),
+        showOnboardingIfNeeded: false,
+        enableForegroundScheduler: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('open-automations-btn')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('automation-command-field')),
+      "Her gün 21:00'de Goodnotes'tan Soyut notlarını al",
+    );
+    await tester.tap(find.byKey(const Key('automation-command-add-btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Soyut Notları'), findsOneWidget);
+    expect(find.textContaining('Her gün 21:00'), findsWidgets);
+
+    final verifyStore = LocalWorkspaceStore(backend: storage);
+    await verifyStore.load();
+    expect(verifyStore.automations.length, 1);
+    expect(verifyStore.automations.first.keywordFilter, 'Soyut');
   });
 }

@@ -42,6 +42,7 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL_FILES = "com.studysync/files"
         private const val CHANNEL_LMS_WEBVIEW = "com.studysync/lms_webview"
         private const val CHANNEL_TTS = "com.studysync/tts"
+        private const val CHANNEL_AUTOMATION = "com.studysync/automation"
 
         private const val KEY_ALIAS = "studysync_vault_aes_key"
         private const val PREFS_NAME = "studysync_encrypted_vault"
@@ -165,12 +166,29 @@ class MainActivity : FlutterActivity() {
                     }
                     "scanSafDirectory" -> {
                         val treeUriStr = call.argument<String>("treeUri")
+                        val keyword = call.argument<String>("keyword") ?: ""
                         if (treeUriStr.isNullOrBlank()) {
                             result.success(emptyList<String>())
                         } else {
                             ioExecutor.execute {
-                                val scanned = scanSafTree(Uri.parse(treeUriStr))
+                                val scanned = AutomationScheduler.scanSafTreeRecursive(
+                                    this,
+                                    Uri.parse(treeUriStr),
+                                    keyword
+                                )
                                 runOnUiThread { result.success(scanned) }
+                            }
+                        }
+                    }
+                    "saveTempFile" -> {
+                        val filename = call.argument<String>("filename")
+                        val bytesB64 = call.argument<String>("bytesBase64")
+                        if (filename.isNullOrBlank() || bytesB64 == null) {
+                            result.error("INVALID_ARGS", "filename ve bytesBase64 zorunludur", null)
+                        } else {
+                            ioExecutor.execute {
+                                val savedPath = AutomationScheduler.saveBase64TempFile(this, filename, bytesB64)
+                                runOnUiThread { result.success(savedPath) }
                             }
                         }
                     }
@@ -249,6 +267,24 @@ class MainActivity : FlutterActivity() {
                     }
                     "stop" -> {
                         tts?.stop()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_AUTOMATION)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "syncRules" -> {
+                        val rulesJson = call.argument<String>("rulesJson") ?: "[]"
+                        ioExecutor.execute {
+                            AutomationScheduler.syncRules(this, rulesJson)
+                            runOnUiThread { result.success(true) }
+                        }
+                    }
+                    "cancelAll" -> {
+                        AutomationScheduler.cancelAllAlarms(this)
                         result.success(true)
                     }
                     else -> result.notImplemented()

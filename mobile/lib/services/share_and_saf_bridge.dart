@@ -4,18 +4,22 @@ import 'package:flutter/services.dart';
 
 import '../models/studysync_models.dart';
 
-/// Android Share Target, Dosya/SAF Seçici, Native Parser ve WebView köprüsü.
+/// Android Share Target, Dosya/SAF Seçici, Native Parser, WebView ve Otomasyon köprüsü.
 class ShareAndSafBridge {
   ShareAndSafBridge({
     MethodChannel? filesChannel,
     MethodChannel? webViewChannel,
+    MethodChannel? automationChannel,
   })  : _filesChannel =
             filesChannel ?? const MethodChannel('com.studysync/files'),
         _webViewChannel =
-            webViewChannel ?? const MethodChannel('com.studysync/lms_webview');
+            webViewChannel ?? const MethodChannel('com.studysync/lms_webview'),
+        _automationChannel =
+            automationChannel ?? const MethodChannel('com.studysync/automation');
 
   final MethodChannel _filesChannel;
   final MethodChannel _webViewChannel;
+  final MethodChannel _automationChannel;
 
   Future<List<String>> consumeSharedFiles() async {
     try {
@@ -45,17 +49,37 @@ class ShareAndSafBridge {
     }
   }
 
-  Future<List<String>> scanSafDirectory(String treeUri) async {
+  Future<List<String>> scanSafDirectory(
+    String treeUri, {
+    String? keyword,
+  }) async {
     try {
       final res = await _filesChannel.invokeMethod<List<dynamic>>(
         'scanSafDirectory',
-        <String, String>{'treeUri': treeUri},
+        <String, String>{
+          'treeUri': treeUri,
+          'keyword': keyword ?? '',
+        },
       );
       return (res ?? const <dynamic>[])
           .map((dynamic e) => e.toString())
           .toList();
     } on MissingPluginException {
       return const <String>[];
+    }
+  }
+
+  Future<String?> saveTempFile(String filename, String bytesBase64) async {
+    try {
+      return await _filesChannel.invokeMethod<String>(
+        'saveTempFile',
+        <String, String>{
+          'filename': filename,
+          'bytesBase64': bytesBase64,
+        },
+      );
+    } on MissingPluginException {
+      return null;
     }
   }
 
@@ -70,6 +94,20 @@ class ShareAndSafBridge {
       return ParsedNotebook.fromJson(decoded);
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  Future<void> syncNativeAutomations(List<NoteAutomationRule> rules) async {
+    try {
+      final encoded = jsonEncode(
+        rules.map((NoteAutomationRule r) => r.toJson()).toList(),
+      );
+      await _automationChannel.invokeMethod<bool>(
+        'syncRules',
+        <String, String>{'rulesJson': encoded},
+      );
+    } on MissingPluginException {
+      // Masaüstü veya widget test ortamı
     }
   }
 

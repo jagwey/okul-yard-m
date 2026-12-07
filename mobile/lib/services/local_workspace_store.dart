@@ -64,6 +64,7 @@ class LocalWorkspaceStore {
   final List<LmsAnnouncement> _announcements = <LmsAnnouncement>[];
   final List<LmsDeadline> _deadlines = <LmsDeadline>[];
   final List<ExamResultRecord> _examResults = <ExamResultRecord>[];
+  final List<NoteAutomationRule> _automations = <NoteAutomationRule>[];
   AppSettings _settings = const AppSettings();
 
   List<SavedNoteRecord> get notes => List<SavedNoteRecord>.unmodifiable(_notes);
@@ -76,6 +77,8 @@ class LocalWorkspaceStore {
       List<LmsDeadline>.unmodifiable(_deadlines);
   List<ExamResultRecord> get examResults =>
       List<ExamResultRecord>.unmodifiable(_examResults);
+  List<NoteAutomationRule> get automations =>
+      List<NoteAutomationRule>.unmodifiable(_automations);
   AppSettings get settings => _settings;
 
   Future<void> load() async {
@@ -129,6 +132,13 @@ class LocalWorkspaceStore {
             .whereType<Map<String, dynamic>>()
             .map(ExamResultRecord.fromJson),
       );
+    _automations
+      ..clear()
+      ..addAll(
+        (decoded['automations'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .map(NoteAutomationRule.fromJson),
+      );
     final rawSettings = decoded['settings'];
     if (rawSettings is Map<String, dynamic>) {
       _settings = AppSettings.fromJson(rawSettings);
@@ -147,6 +157,8 @@ class LocalWorkspaceStore {
       'deadlines': _deadlines.map((LmsDeadline d) => d.toJson()).toList(),
       'exam_results':
           _examResults.map((ExamResultRecord r) => r.toJson()).toList(),
+      'automations':
+          _automations.map((NoteAutomationRule r) => r.toJson()).toList(),
       'settings': _settings.toJson(),
     };
     await _backend.writeWorkspaceJson(jsonEncode(payload));
@@ -385,6 +397,46 @@ class LocalWorkspaceStore {
     await save();
   }
 
+  Future<void> upsertAutomation(NoteAutomationRule rule) async {
+    final idx = _automations.indexWhere((NoteAutomationRule r) => r.id == rule.id);
+    if (idx >= 0) {
+      _automations[idx] = rule;
+    } else {
+      _automations.insert(0, rule);
+    }
+    await save();
+  }
+
+  Future<void> deleteAutomation(String id) async {
+    _automations.removeWhere((NoteAutomationRule r) => r.id == id);
+    await save();
+  }
+
+  Future<void> toggleAutomation(String id) async {
+    final idx = _automations.indexWhere((NoteAutomationRule r) => r.id == id);
+    if (idx < 0) return;
+    _automations[idx] = _automations[idx].copyWith(
+      enabled: !_automations[idx].enabled,
+    );
+    await save();
+  }
+
+  Future<void> recordAutomationRun(
+    String id, {
+    required String summary,
+    required int importedDelta,
+  }) async {
+    final idx = _automations.indexWhere((NoteAutomationRule r) => r.id == id);
+    if (idx < 0) return;
+    final cur = _automations[idx];
+    _automations[idx] = cur.copyWith(
+      lastRunAt: DateTime.now().toUtc(),
+      lastRunSummary: summary,
+      importedCount: cur.importedCount + importedDelta,
+    );
+    await save();
+  }
+
   Future<void> clearAllData() async {
     _notes.clear();
     _bundles.clear();
@@ -392,6 +444,7 @@ class LocalWorkspaceStore {
     _announcements.clear();
     _deadlines.clear();
     _examResults.clear();
+    _automations.clear();
     await save();
   }
 
