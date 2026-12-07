@@ -30,7 +30,12 @@ class _NoopShareBridge extends ShareAndSafBridge {
       null;
 
   @override
-  Future<ParsedNotebook?> parseNoteFile(String filePath) async => null;
+  Future<ParsedNotebook?> parseNoteFile(
+    String filePath, {
+    String? overrideTitle,
+    String? stableKey,
+  }) async =>
+      null;
 
   @override
   Future<void> syncNativeAutomations(List<NoteAutomationRule> rules) async {}

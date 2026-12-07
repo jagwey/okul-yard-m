@@ -62,17 +62,27 @@ object NoteParserEngine {
         val timestampIso: String? = null
     )
 
-    fun parseFileToJson(file: File, cacheDir: File): String {
+    fun parseFileToJson(
+        file: File,
+        cacheDir: File,
+        overrideTitle: String? = null,
+        stableKey: String? = null
+    ): String {
         val ext = file.extension.lowercase(Locale.ROOT)
         return when (ext) {
-            "nsa" -> parseNoteshelf(file, cacheDir)
-            "pdf" -> parsePdf(file, sourceFormat = "pdf")
-            "goodnotes" -> parseGoodnotes(file, cacheDir)
+            "nsa" -> parseNoteshelf(file, cacheDir, overrideTitle, stableKey)
+            "pdf" -> parsePdf(file, sourceFormat = "pdf", overrideTitle = overrideTitle, stableKey = stableKey)
+            "goodnotes" -> parseGoodnotes(file, cacheDir, overrideTitle, stableKey)
             else -> throw IllegalArgumentException("Desteklenmeyen not uzantısı: .$ext")
         }
     }
 
-    private fun parseNoteshelf(file: File, cacheDir: File): String {
+    private fun parseNoteshelf(
+        file: File,
+        cacheDir: File,
+        overrideTitle: String? = null,
+        stableKey: String? = null
+    ): String {
         val warnings = JSONArray()
         val pagesOut = JSONArray()
         var docTitle = file.nameWithoutExtension
@@ -113,6 +123,12 @@ object NoteParserEngine {
             }
             (docDict["courseName"] ?: docDict["course"])?.toString()?.takeIf { it.isNotBlank() }?.let {
                 courseName = it
+            }
+            overrideTitle?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                docTitle = it
+            }
+            stableKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                notebookId = sha256(it).take(16)
             }
 
             val templateHashes = mutableMapOf<String, String>()
@@ -219,12 +235,24 @@ object NoteParserEngine {
         }.toString()
     }
 
-    private fun parsePdf(file: File, sourceFormat: String): String {
+    private fun parsePdf(
+        file: File,
+        sourceFormat: String,
+        overrideTitle: String? = null,
+        stableKey: String? = null
+    ): String {
         val warnings = JSONArray()
         val pagesOut = JSONArray()
         val mtimeIso = epochMsToIso(file.lastModified())
         val sessionDate = mtimeIso.take(10)
         val fileDigest = sha256Bytes(file.readBytes()).take(16)
+        val effectiveTitle = overrideTitle?.trim()?.takeIf { it.isNotEmpty() } ?: file.nameWithoutExtension
+        val effectiveId = if (!stableKey.isNullOrBlank()) {
+            sha256(stableKey.trim()).take(16)
+        } else {
+            sha256(file.name).take(16)
+        }
+        val displayName = if (!overrideTitle.isNullOrBlank()) "${overrideTitle.trim()}.pdf" else file.name
 
         var pfd: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
@@ -256,7 +284,7 @@ object NoteParserEngine {
                         page.close()
                     }
                 }
-                val pageId = "${file.nameWithoutExtension}-p${i + 1}"
+                val pageId = "$effectiveTitle-p${i + 1}"
                 val pageHash = sha256("$pageId|$fileDigest|${imgB64?.take(64) ?: ""}")
                 pagesOut.put(
                     JSONObject().apply {
@@ -264,7 +292,7 @@ object NoteParserEngine {
                         put("page_index", i + 1)
                         put("last_updated", mtimeIso)
                         put("session_date", sessionDate)
-                        put("text_content", "PDF Sayfa ${i + 1} (${file.name})")
+                        put("text_content", "PDF Sayfa ${i + 1} ($displayName)")
                         put("template_hash", fileDigest)
                         put("annotations", JSONArray())
                         if (imgB64 != null) put("image_bytes_b64", imgB64)
@@ -276,14 +304,14 @@ object NoteParserEngine {
             warnings.put("PdfRenderer hatası: ${e.message}")
             pagesOut.put(
                 JSONObject().apply {
-                    put("page_id", "${file.nameWithoutExtension}-p1")
+                    put("page_id", "$effectiveTitle-p1")
                     put("page_index", 1)
                     put("last_updated", mtimeIso)
                     put("session_date", sessionDate)
-                    put("text_content", "PDF belgesi: ${file.name}")
+                    put("text_content", "PDF belgesi: $displayName")
                     put("template_hash", fileDigest)
                     put("annotations", JSONArray())
-                    put("content_hash", sha256("${file.name}|$fileDigest"))
+                    put("content_hash", sha256("$displayName|$fileDigest"))
                 }
             )
         } finally {
@@ -298,8 +326,8 @@ object NoteParserEngine {
         }
 
         return JSONObject().apply {
-            put("notebook_id", sha256(file.name).take(16))
-            put("title", file.nameWithoutExtension)
+            put("notebook_id", effectiveId)
+            put("title", effectiveTitle)
             put("source_path", file.absolutePath)
             put("source_format", sourceFormat)
             put("pages", pagesOut)
@@ -307,10 +335,22 @@ object NoteParserEngine {
         }.toString()
     }
 
-    private fun parseGoodnotes(file: File, cacheDir: File): String {
+    private fun parseGoodnotes(
+        file: File,
+        cacheDir: File,
+        overrideTitle: String? = null,
+        stableKey: String? = null
+    ): String {
         val mtimeIso = epochMsToIso(file.lastModified())
         val sessionDate = mtimeIso.take(10)
         val warnings = JSONArray()
+        val effectiveTitle = overrideTitle?.trim()?.takeIf { it.isNotEmpty() } ?: file.nameWithoutExtension
+        val effectiveId = if (!stableKey.isNullOrBlank()) {
+            sha256(stableKey.trim()).take(16)
+        } else {
+            sha256(file.name).take(16)
+        }
+        val displayName = if (!overrideTitle.isNullOrBlank()) "${overrideTitle.trim()}.goodnotes" else file.name
 
         try {
             ZipFile(file).use { zip ->
@@ -323,10 +363,23 @@ object NoteParserEngine {
                         zip.getInputStream(pdfEntry).use { input ->
                             FileOutputStream(tmpPdf).use { output -> input.copyTo(output) }
                         }
-                        val parsed = JSONObject(parsePdf(tmpPdf, sourceFormat = "goodnotes"))
-                        parsed.put("title", file.nameWithoutExtension)
+                        if (file.lastModified() > 0L) {
+                            try {
+                                tmpPdf.setLastModified(file.lastModified())
+                            } catch (_: Exception) {
+                            }
+                        }
+                        val parsed = JSONObject(
+                            parsePdf(
+                                tmpPdf,
+                                sourceFormat = "goodnotes",
+                                overrideTitle = effectiveTitle,
+                                stableKey = stableKey ?: file.name
+                            )
+                        )
+                        parsed.put("title", effectiveTitle)
                         parsed.put("source_path", file.absolutePath)
-                        parsed.put("notebook_id", sha256(file.name).take(16))
+                        parsed.put("notebook_id", effectiveId)
                         return parsed.toString()
                     } finally {
                         tmpPdf.delete()
@@ -339,19 +392,19 @@ object NoteParserEngine {
         warnings.put("Goodnotes içinde gömülü PDF bulunamadı; Goodnotes'tan PDF dışa aktarımı önerilir.")
         val pagesOut = JSONArray().put(
             JSONObject().apply {
-                put("page_id", "${file.nameWithoutExtension}-p1")
+                put("page_id", "$effectiveTitle-p1")
                 put("page_index", 1)
                 put("last_updated", mtimeIso)
                 put("session_date", sessionDate)
-                put("text_content", "Goodnotes defteri: ${file.name}")
-                put("template_hash", sha256(file.name).take(16))
+                put("text_content", "Goodnotes defteri: $displayName")
+                put("template_hash", effectiveId)
                 put("annotations", JSONArray())
-                put("content_hash", sha256("${file.name}|$mtimeIso"))
+                put("content_hash", sha256("$displayName|$mtimeIso"))
             }
         )
         return JSONObject().apply {
-            put("notebook_id", sha256(file.name).take(16))
-            put("title", file.nameWithoutExtension)
+            put("notebook_id", effectiveId)
+            put("title", effectiveTitle)
             put("source_path", file.absolutePath)
             put("source_format", "goodnotes")
             put("pages", pagesOut)

@@ -4,6 +4,7 @@ import 'dart:io';
 import '../models/studysync_models.dart';
 import 'direct_gemini_client.dart';
 import 'direct_notebooklm_client.dart';
+import 'google_oauth_token_manager.dart';
 import 'local_workspace_store.dart';
 import 'on_device_lms_fetcher.dart';
 import 'secure_vault.dart';
@@ -53,38 +54,48 @@ class AutomationRunResult {
 /// Türkçe doğal dil komutunu (ör. "Her gün 21:00'de Goodnotes'tan Soyut notlarını al") kurala çevirir.
 class AutomationCommandParser {
   static final RegExp _timeRe = RegExp(
-    r"(?:saat\s*)?(\d{1,2})[:.](\d{2})(?:\s*'?d[ea])?|\bsaat\s+(\d{1,2})\b",
+    r"(?:saat\s*)?(\d{1,2})[:.](\d{2})(?:\s*'?(?:d[ae]|t[ae])n?)?|\bsaat\s+(\d{1,2})(?:\s*'?(?:d[ae]|t[ae])n?)?\b|\b(\d{1,2})\s*'?(?:d[ae]|t[ae])n?\b",
     caseSensitive: false,
   );
   static final RegExp _eveningHourRe = RegExp(
-    r'(akşam|gece|sabah|öğlen)\s+(\d{1,2})',
+    r"(?:ak[sş]am|gece|sabah|[oö][gğ]len)\s+(\d{1,2})(?:\s*'?(?:d[ae]|t[ae])n?)?\b",
     caseSensitive: false,
   );
 
-  static const Map<String, int> _dayMap = <String, int>{
-    'pazartesi': 1,
-    'pzt': 1,
-    'salı': 2,
-    'sali': 2,
-    'çarşamba': 3,
-    'carsamba': 3,
-    'perşembe': 4,
-    'persembe': 4,
-    'cuma': 5,
-    'cumartesi': 6,
-    'cmt': 6,
-    'pazar': 7,
-  };
+  // Uzun gün adları kısalardan önce gelir (pazartesi -> pazar, cumartesi -> cuma çakışmasını önler).
+  static const List<MapEntry<String, int>> _orderedDayEntries =
+      <MapEntry<String, int>>[
+    MapEntry<String, int>('pazartesi', 1),
+    MapEntry<String, int>('cumartesi', 6),
+    MapEntry<String, int>('carsamba', 3),
+    MapEntry<String, int>('persembe', 4),
+    MapEntry<String, int>('sali', 2),
+    MapEntry<String, int>('cuma', 5),
+    MapEntry<String, int>('pazar', 7),
+    MapEntry<String, int>('pzt', 1),
+    MapEntry<String, int>('cmt', 6),
+  ];
+
+  static final RegExp _dayTokenRe = RegExp(
+    r'^(?:pazartesi|cumartesi|carsamba|persembe|sali|cuma|pazar|pzt|cmt)[a-z]*$',
+  );
 
   static final Set<String> _stopWords = <String>{
     'her',
+    'hergun',
     'gun',
     'gün',
+    'gunleri',
+    'gunu',
+    'gunluk',
+    'gunde',
     'hafta',
+    'haftada',
     'ici',
     'içi',
     'sonu',
     'saat',
+    'saatte',
     'goodnotes',
     'goodnote',
     'noteshelf',
@@ -94,15 +105,29 @@ class AutomationCommandParser {
     'klasör',
     'klasorden',
     'klasörden',
+    'klasorunden',
+    'klasorundeki',
     'dosya',
+    'dosyalari',
+    'dosyalarimi',
     'uygulama',
     'not',
+    'notum',
+    'notumu',
     'notlar',
+    'notlarim',
+    'notlarimi',
     'notlari',
     'notları',
     'notunu',
     'notlarini',
     'notlarını',
+    'ders',
+    'dersi',
+    'dersler',
+    'dersleri',
+    'derslerini',
+    'derslerimi',
     'al',
     'cek',
     'çek',
@@ -122,9 +147,23 @@ class AutomationCommandParser {
     'at',
     'yukle',
     'yükle',
+    'otomatik',
+    'olarak',
+    'sonra',
+    'once',
+    'yap',
+    'olustur',
+    'hazirla',
+    'yedek',
+    'yedeginden',
+    'pdf',
+    'pdfleri',
+    'pdflerini',
     've',
     'de',
     'da',
+    'te',
+    'ta',
     'tan',
     'ten',
     'dan',
@@ -162,24 +201,37 @@ class AutomationCommandParser {
     // 1. Saat & dakika çıkarımı
     var hour = 21;
     var minute = 0;
+    var matchedTime = false;
     final tm = _timeRe.firstMatch(trimmed);
     if (tm != null) {
+      matchedTime = true;
       if (tm.group(1) != null && tm.group(2) != null) {
         hour = (int.tryParse(tm.group(1)!) ?? 21).clamp(0, 23);
         minute = (int.tryParse(tm.group(2)!) ?? 0).clamp(0, 59);
       } else if (tm.group(3) != null) {
         hour = (int.tryParse(tm.group(3)!) ?? 21).clamp(0, 23);
+      } else if (tm.group(4) != null) {
+        hour = (int.tryParse(tm.group(4)!) ?? 21).clamp(0, 23);
       }
     } else {
       final ev = _eveningHourRe.firstMatch(trimmed);
       if (ev != null) {
-        final period = normalizeTurkishForMatch(ev.group(1) ?? '');
-        var h = int.tryParse(ev.group(2) ?? '21') ?? 21;
-        if ((period == 'aksam' || period == 'gece') && h < 12) {
-          h += 12;
-        }
-        hour = h.clamp(0, 23);
+        matchedTime = true;
+        hour = (int.tryParse(ev.group(1) ?? '21') ?? 21).clamp(0, 23);
       }
+    }
+
+    if (matchedTime) {
+      if (norm.contains('aksam') || norm.contains('gece')) {
+        if (hour == 12 && norm.contains('gece')) {
+          hour = 0;
+        } else if (hour >= 1 && hour < 12) {
+          hour += 12;
+        }
+      } else if (norm.contains('oglen') && hour >= 1 && hour <= 5) {
+        hour += 12;
+      }
+      hour = hour.clamp(0, 23);
     }
 
     // 2. Günler çıkarımı
@@ -189,12 +241,14 @@ class AutomationCommandParser {
     } else if (norm.contains('hafta sonu')) {
       selectedDays.addAll(<int>[6, 7]);
     } else {
-      _dayMap.forEach((String k, int dayNum) {
-        final keyNorm = normalizeTurkishForMatch(k);
-        if (RegExp('\\b$keyNorm\\b').hasMatch(norm)) {
-          selectedDays.add(dayNum);
+      var dayNorm = norm;
+      for (final MapEntry<String, int> entry in _orderedDayEntries) {
+        final re = RegExp('\\b${entry.key}[a-z]*');
+        if (re.hasMatch(dayNorm)) {
+          selectedDays.add(entry.value);
+          dayNorm = dayNorm.replaceAll(re, ' ');
         }
-      });
+      }
     }
     final weekdays = selectedDays.isEmpty
         ? const <int>[1, 2, 3, 4, 5, 6, 7]
@@ -218,12 +272,15 @@ class AutomationCommandParser {
         .replaceAll(_timeRe, ' ')
         .replaceAll(_eveningHourRe, ' ')
         .replaceAll(
-          RegExp(r"(?:goodnotes?|noteshelf|google\s+drive|drive)'?(?:t[ae]n|d[ae]n|daki|deki|a|e)?", caseSensitive: false),
+          RegExp(
+            r"(?:goodnotes?|noteshelf|google\s+drive|drive)'?(?:t[ae]n|d[ae]n|daki|deki|a|e)?",
+            caseSensitive: false,
+          ),
           ' ',
         );
     // Ekli Türkçe saat / iyelik eklerini temizle
     cleaned = cleaned.replaceAll(
-      RegExp(r"\b\d{1,2}\s*'?d[ae]n?\b", caseSensitive: false),
+      RegExp(r"\b\d{1,2}\s*'?(?:d[ae]|t[ae])n?\b", caseSensitive: false),
       ' ',
     );
 
@@ -235,13 +292,13 @@ class AutomationCommandParser {
 
     final kept = <String>[];
     for (final String w in rawWords) {
-      final baseW = normalizeTurkishForMatch(
-        w.replaceAll(RegExp(r"'[a-zA-ZçğıöşüÇĞİÖŞÜ]+$"), ''),
-      );
+      final stripped = w.replaceAll(RegExp(r"'[a-zA-ZçğıöşüÇĞİÖŞÜ]+$"), '');
+      final baseW = normalizeTurkishForMatch(stripped);
       if (baseW.length < 2) continue;
       if (_stopWords.contains(baseW)) continue;
+      if (_dayTokenRe.hasMatch(baseW)) continue;
       if (RegExp(r'^\d+$').hasMatch(baseW)) continue;
-      kept.add(w.replaceAll(RegExp(r"'[a-zA-ZçğıöşüÇĞİÖŞÜ]+$"), ''));
+      kept.add(stripped);
     }
 
     final keyword = kept.join(' ').trim();
@@ -272,6 +329,30 @@ class AutomationCommandParser {
   }
 }
 
+class _DriveDirNode {
+  const _DriveDirNode({
+    required this.folderId,
+    required this.prefix,
+    required this.depth,
+  });
+
+  final String? folderId;
+  final String prefix;
+  final int depth;
+}
+
+class _CandidateNoteFile {
+  const _CandidateNoteFile({
+    required this.path,
+    required this.relativePath,
+    required this.displayName,
+  });
+
+  final String path;
+  final String relativePath;
+  final String displayName;
+}
+
 /// Goodnotes Auto-Backup Google Drive klasöründeki .goodnotes/.pdf/.nsa dosyalarını filtreli indirir.
 class DirectGoogleDriveClient {
   DirectGoogleDriveClient({HttpExecutor? executor})
@@ -281,6 +362,7 @@ class DirectGoogleDriveClient {
   final bool _hasCustomExecutor;
   final HttpExecutor _executor;
   static const String _driveRoot = 'https://www.googleapis.com/drive/v3';
+  static const int _maxFolderDepth = 4;
 
   Map<String, String> _headers(String token) => <String, String>{
         'Authorization': 'Bearer ${token.trim()}',
@@ -291,11 +373,12 @@ class DirectGoogleDriveClient {
     Uri uri,
     Map<String, String> headers,
   ) async {
-    final client = HttpClient();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
     try {
       final req = await client.openUrl('GET', uri);
       headers.forEach((String k, String v) => req.headers.set(k, v));
-      final resp = await req.close();
+      final resp = await req.close().timeout(const Duration(seconds: 90));
       if (resp.statusCode >= 400) return null;
       final out = <int>[];
       await for (final List<int> chunk in resp) {
@@ -318,7 +401,7 @@ class DirectGoogleDriveClient {
       );
     }
 
-    String? folderId;
+    String? rootFolderId;
     final folderName = rule.driveFolderName.trim();
     if (folderName.isNotEmpty) {
       final q = Uri.encodeQueryComponent(
@@ -341,72 +424,100 @@ class DirectGoogleDriveClient {
         final files =
             decoded['files'] as List<dynamic>? ?? const <dynamic>[];
         if (files.isNotEmpty && files.first is Map<String, dynamic>) {
-          folderId = (files.first as Map<String, dynamic>)['id']?.toString();
+          rootFolderId =
+              (files.first as Map<String, dynamic>)['id']?.toString();
         }
       }
     }
 
-    final queryParts = <String>['trashed=false'];
-    if (folderId != null && folderId.isNotEmpty) {
-      queryParts.add("'$folderId' in parents");
-    }
-    final listQ = Uri.encodeQueryComponent(queryParts.join(' and '));
-    final listResp = await _executor(
-      'GET',
-      Uri.parse(
-        '$_driveRoot/files?q=$listQ&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50',
-      ),
-      _headers(accessToken),
-      null,
-    );
-    if (listResp.statusCode >= 400) {
-      throw GoogleDriveSyncException(
-        'Google Drive listeleme hatası (HTTP ${listResp.statusCode}): ${listResp.body}',
-        statusCode: listResp.statusCode,
-      );
-    }
-
-    final listDecoded = jsonDecode(listResp.body) as Map<String, dynamic>;
-    final candidates =
-        listDecoded['files'] as List<dynamic>? ?? const <dynamic>[];
+    final queue = <_DriveDirNode>[
+      _DriveDirNode(folderId: rootFolderId, prefix: folderName, depth: 0),
+    ];
+    final visitedFolders = <String>{
+      if (rootFolderId != null && rootFolderId.isNotEmpty) rootFolderId,
+    };
 
     final out = <DriveDownloadedNote>[];
-    for (final dynamic item in candidates) {
-      if (out.length >= maxFiles) break;
-      if (item is! Map<String, dynamic>) continue;
-      final fileId = item['id']?.toString() ?? '';
-      final name = item['name']?.toString() ?? '';
-      if (fileId.isEmpty || name.isEmpty) continue;
-
-      final lower = name.toLowerCase();
-      final supported = lower.endsWith('.pdf') ||
-          lower.endsWith('.goodnotes') ||
-          lower.endsWith('.nsa');
-      if (!supported) continue;
-
-      final relPath = folderName.isNotEmpty ? '$folderName/$name' : name;
-      if (!rule.matchesPath(relPath)) continue;
-
-      final dlUri = Uri.parse('$_driveRoot/files/$fileId?alt=media');
-      List<int> bytes;
-      if (_hasCustomExecutor) {
-        final dlResp = await _executor('GET', dlUri, _headers(accessToken), null);
-        if (dlResp.statusCode >= 400) continue;
-        bytes = utf8.encode(dlResp.body);
-      } else {
-        final raw = await _downloadBinaryDefault(dlUri, _headers(accessToken));
-        if (raw == null) continue;
-        bytes = raw;
+    while (queue.isNotEmpty && out.length < maxFiles) {
+      final node = queue.removeAt(0);
+      final queryParts = <String>['trashed=false'];
+      if (node.folderId != null && node.folderId!.isNotEmpty) {
+        queryParts.add("'${node.folderId}' in parents");
+      }
+      final listQ = Uri.encodeQueryComponent(queryParts.join(' and '));
+      final listResp = await _executor(
+        'GET',
+        Uri.parse(
+          '$_driveRoot/files?q=$listQ&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50',
+        ),
+        _headers(accessToken),
+        null,
+      );
+      if (listResp.statusCode >= 400) {
+        throw GoogleDriveSyncException(
+          'Google Drive listeleme hatası (HTTP ${listResp.statusCode}): ${listResp.body}',
+          statusCode: listResp.statusCode,
+        );
       }
 
-      out.add(
-        DriveDownloadedNote(
-          fileId: fileId,
-          name: name,
-          relativePath: relPath,
-          bytesBase64: base64Encode(bytes),
-        ),
-      );
+      final listDecoded = jsonDecode(listResp.body) as Map<String, dynamic>;
+      final candidates =
+          listDecoded['files'] as List<dynamic>? ?? const <dynamic>[];
+
+      for (final dynamic item in candidates) {
+        if (out.length >= maxFiles) break;
+        if (item is! Map<String, dynamic>) continue;
+        final fileId = item['id']?.toString() ?? '';
+        final name = item['name']?.toString() ?? '';
+        final mimeType = item['mimeType']?.toString() ?? '';
+        if (fileId.isEmpty || name.isEmpty) continue;
+
+        if (mimeType == 'application/vnd.google-apps.folder') {
+          if (node.depth < _maxFolderDepth && visitedFolders.add(fileId)) {
+            final nextPrefix =
+                node.prefix.isNotEmpty ? '${node.prefix}/$name' : name;
+            queue.add(
+              _DriveDirNode(
+                folderId: fileId,
+                prefix: nextPrefix,
+                depth: node.depth + 1,
+              ),
+            );
+          }
+          continue;
+        }
+
+        final lower = name.toLowerCase();
+        final supported = lower.endsWith('.pdf') ||
+            lower.endsWith('.goodnotes') ||
+            lower.endsWith('.nsa');
+        if (!supported) continue;
+
+        final relPath = node.prefix.isNotEmpty ? '${node.prefix}/$name' : name;
+        if (!rule.matchesPath(relPath)) continue;
+
+        final dlUri = Uri.parse('$_driveRoot/files/$fileId?alt=media');
+        List<int> bytes;
+        if (_hasCustomExecutor) {
+          final dlResp =
+              await _executor('GET', dlUri, _headers(accessToken), null);
+          if (dlResp.statusCode >= 400) continue;
+          bytes = utf8.encode(dlResp.body);
+        } else {
+          final raw = await _downloadBinaryDefault(dlUri, _headers(accessToken));
+          if (raw == null) continue;
+          bytes = raw;
+        }
+
+        out.add(
+          DriveDownloadedNote(
+            fileId: fileId,
+            name: name,
+            relativePath: relPath,
+            bytesBase64: base64Encode(bytes),
+          ),
+        );
+      }
     }
 
     return out;
@@ -422,6 +533,7 @@ class NoteAutomationRunner {
     required this.geminiClient,
     required this.notebookLmClient,
     required this.driveClient,
+    this.oauthManager,
   });
 
   final LocalWorkspaceStore store;
@@ -430,9 +542,41 @@ class NoteAutomationRunner {
   final DirectGeminiClient geminiClient;
   final DirectNotebookLmClient notebookLmClient;
   final DirectGoogleDriveClient driveClient;
+  final GoogleOAuthTokenManager? oauthManager;
 
-  Future<AutomationRunResult> runRule(NoteAutomationRule rule) async {
-    final candidatePaths = <String>[];
+  static String? _stripExt(String displayName) {
+    final cleaned = displayName
+        .replaceFirst(RegExp(r'\.(pdf|goodnotes|nsa)$', caseSensitive: false), '')
+        .trim();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
+  Future<AutomationRunResult> runRule(
+    NoteAutomationRule rule, {
+    bool isScheduled = false,
+  }) async {
+    if (isScheduled) {
+      DateTime? latestRunAt = rule.lastRunAt;
+      for (final NoteAutomationRule stored in store.automations) {
+        if (stored.id == rule.id && stored.lastRunAt != null) {
+          if (latestRunAt == null || stored.lastRunAt!.isAfter(latestRunAt)) {
+            latestRunAt = stored.lastRunAt;
+          }
+        }
+      }
+      if (latestRunAt != null &&
+          DateTime.now().toUtc().difference(latestRunAt.toUtc()).inSeconds <
+              90) {
+        return AutomationRunResult(
+          rule: rule,
+          importedCount: 0,
+          synthesizedCount: 0,
+          summary: 'Son 90 saniyede zaten çalıştırıldı.',
+        );
+      }
+    }
+
+    final candidates = <_CandidateNoteFile>[];
 
     if (rule.source == AutomationSource.safFolder) {
       final treeUri = store.settings.safFolderUri;
@@ -451,25 +595,62 @@ class NoteAutomationRunner {
           summary: msg,
         );
       }
-      final scanned = await bridge.scanSafDirectory(
+      final scanned = await bridge.scanSafDirectoryEntries(
         treeUri,
         keyword: rule.keywordFilter,
       );
-      for (final String path in scanned) {
-        if (rule.matchesPath(path)) {
-          candidatePaths.add(path);
+      for (final SafScannedFile entry in scanned) {
+        if (rule.matchesPath(entry.relativePath)) {
+          candidates.add(
+            _CandidateNoteFile(
+              path: entry.path,
+              relativePath: entry.relativePath,
+              displayName: entry.displayName,
+            ),
+          );
         }
       }
     } else {
-      final driveToken = await vault.getSecret('google_drive_token') ?? '';
-      final files = await driveClient.fetchMatchingNotes(
-        accessToken: driveToken,
-        rule: rule,
-      );
+      final driveToken = oauthManager != null
+          ? (await oauthManager!.getValidAccessToken(
+                fallbackTokenKey: GoogleOAuthTokenManager.driveTokenKey,
+              )) ??
+              ''
+          : (await vault.getSecret(GoogleOAuthTokenManager.driveTokenKey)) ??
+              '';
+      List<DriveDownloadedNote> files;
+      try {
+        files = await driveClient.fetchMatchingNotes(
+          accessToken: driveToken,
+          rule: rule,
+        );
+      } on GoogleDriveSyncException catch (e) {
+        if ((e.statusCode == 401 || e.statusCode == 403) &&
+            oauthManager != null &&
+            await oauthManager!.hasRefreshCredentials()) {
+          final refreshed = (await oauthManager!.getValidAccessToken(
+                fallbackTokenKey: GoogleOAuthTokenManager.driveTokenKey,
+                forceRefresh: true,
+              )) ??
+              '';
+          files = await driveClient.fetchMatchingNotes(
+            accessToken: refreshed,
+            rule: rule,
+          );
+        } else {
+          rethrow;
+        }
+      }
       for (final DriveDownloadedNote f in files) {
         final localPath = await bridge.saveTempFile(f.name, f.bytesBase64);
         if (localPath != null && localPath.isNotEmpty) {
-          candidatePaths.add(localPath);
+          candidates.add(
+            _CandidateNoteFile(
+              path: localPath,
+              relativePath: f.relativePath,
+              displayName: f.name,
+            ),
+          );
         }
       }
     }
@@ -479,10 +660,14 @@ class NoteAutomationRunner {
     String? lastNoteId;
     StudyBundle? lastBundle;
 
-    for (final String path in candidatePaths) {
-      final parsed = await bridge.parseNoteFile(path);
+    for (final _CandidateNoteFile entry in candidates) {
+      final parsed = await bridge.parseNoteFile(
+        entry.path,
+        overrideTitle: _stripExt(entry.displayName),
+        stableKey: entry.relativePath,
+      );
       if (parsed == null) continue;
-      if (!rule.matchesPath('${parsed.title} $path')) continue;
+      if (!rule.matchesPath('${parsed.title} ${entry.relativePath}')) continue;
 
       final diff = store.previewDiff(parsed);
       final alreadyExists = store.notes.any(
@@ -517,7 +702,11 @@ class NoteAutomationRunner {
           synthesizedCount++;
         }
       } else if (rule.action == AutomationAction.importAndNotebookLm) {
-        final token = await vault.getSecret('gemini_notebook_token');
+        final token = oauthManager != null
+            ? await oauthManager!.getValidAccessToken(
+                fallbackTokenKey: GoogleOAuthTokenManager.notebookTokenKey,
+              )
+            : await vault.getSecret(GoogleOAuthTokenManager.notebookTokenKey);
         final projectId = await vault.getSecret('gcp_project_id');
         if (token != null && token.trim().isNotEmpty) {
           final pushRes = await notebookLmClient.pushNote(
@@ -526,6 +715,18 @@ class NoteAutomationRunner {
             notebook: parsed,
             selectedPages: pagesToSend,
             announcements: store.announcements,
+            onRefreshToken: oauthManager == null
+                ? null
+                : () async {
+                    if (!await oauthManager!.hasRefreshCredentials()) {
+                      return null;
+                    }
+                    return oauthManager!.getValidAccessToken(
+                      fallbackTokenKey:
+                          GoogleOAuthTokenManager.notebookTokenKey,
+                      forceRefresh: true,
+                    );
+                  },
           );
           await store.commitNoteDiff(
             parsed,

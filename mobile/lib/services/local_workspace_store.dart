@@ -528,7 +528,7 @@ class LocalWorkspaceStore {
               value: 0.8,
               bbox: BoundingBox(minX: 20, minY: 100, maxX: 260, maxY: 145),
               strokeCount: 4,
-              textHint: "Ödev: y' + 2y = e^x çözümü",
+              textHint: "y' + 2y = e^x çözümü",
             ),
             SemanticAnnotation(
               role: SemanticRole.confusedExplain,

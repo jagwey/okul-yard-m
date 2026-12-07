@@ -1140,13 +1140,29 @@ class NoteAutomationRule {
     final rawFilter = keywordFilter.trim();
     if (rawFilter.isEmpty) return true;
     final normTarget = normalizeTurkishForMatch(pathOrName);
-    final tokens = rawFilter
+    final groups = rawFilter
         .split(RegExp(r'[,;|]'))
-        .map((String s) => normalizeTurkishForMatch(s.trim()))
+        .map((String s) => s.trim())
         .where((String s) => s.isNotEmpty)
         .toList();
-    if (tokens.isEmpty) return true;
-    return tokens.any((String tok) => normTarget.contains(tok));
+    if (groups.isEmpty) return true;
+
+    final validGroups = <List<String>>[];
+    for (final String group in groups) {
+      final allWords = group
+          .split(RegExp(r'\s+'))
+          .map(normalizeTurkishForMatch)
+          .where((String w) => w.isNotEmpty)
+          .toList();
+      if (allWords.isEmpty) continue;
+      final longWords = allWords.where((String w) => w.length >= 2).toList();
+      validGroups.add(longWords.isNotEmpty ? longWords : allWords);
+    }
+    if (validGroups.isEmpty) return true;
+
+    return validGroups.any(
+      (List<String> words) => words.every((String w) => normTarget.contains(w)),
+    );
   }
 
   String get timeLabel {

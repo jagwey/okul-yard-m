@@ -44,7 +44,23 @@ jobs:
       - name: Run Flutter tests
         run: flutter test
 
+      - name: Decode release keystore if configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/studysync-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/studysync-release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore decoded."
+          else
+            echo "No release keystore secret set; using debug signing."
+          fi
+
       - name: Build Android Tablet Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release
 
       - name: Upload StudySync-Tablet.apk artifact
@@ -69,12 +85,12 @@ jobs:
 
           Doğrudan Android tablet üzerinde PC veya arka uç sunucusu olmadan çalışan standalone `.apk` sürümüdür (`minSdk 26`).
 
-          #### Öne Çıkan Özellikler
-          - **Editorial Academic Paper Arayüzü:** Warm Paper (`#F7F5F0`) & Warm Charcoal (`#141413`) okuma tuvali, `>= 760dp` tabletler için `NavigationRail` ve Split-View düzeni.
-          - **Sunucusuz Yerleşik Kotlin Not Motoru:** `.nsa` (Noteshelf), `.pdf` (`PdfRenderer`) ve `.goodnotes` dosyalarını tablet içinde ayrıştırır; 4 renkli HSV anlamsal mürekkep kümelemesi (Yeşil Ödev, Kırmızı Anlaşılmayan, Sarı Sınavda Çıkar, Mavi Formül) ve Kayan İkili Diff uygular.
-          - **Doğrudan AI & NotebookLM Akışları:** Ücretsiz Google AI Studio (Gemini API), resmi Google NotebookLM API (`notebook.googleapis.com/v1`) + WebView (`Panoyu Aktar`) ve API anahtarsız yapıştır-ayrıştır ayrıştırıcısı.
-          - **On-Device LMS & Vize/Final Sınav Stüdyosu:** 7 Türkiye üniversitesi ön tanımlı WebView girişi & `401` oturum kurtarma, işaretlenebilir teslim takvimi ve cihaz içi matematik doğrulamalı deneme sınavı.
-          - **Güvenlik, Çevrimdışı TTS & Opsiyonel PC MCP:** Android Keystore AES-256-GCM anahtar kasası, Türkçe çevrimdışı sesli özet (`tr-TR`) ve opsiyonel 8 araçlık Antigravity MCP sunucusu (`studysync mcp`).
+          #### Yenilikler (v1.2.0)
+          - **Güvenilir Arka Plan Otomasyonu (WorkManager):** Uygulama kapalıyken bile SAF klasörleri, Google Drive Auto-Backup (özyinelemeli tarama + otomatik OAuth token yenileme), Gemini özetleme ve NotebookLM gönderimi tam çalışır.
+          - **Kesin Alarmlar & Çalışma Zamanı Bildirimi:** `SCHEDULE_EXACT_ALARM` desteği, `BOOT_COMPLETED` / saat / saat dilimi değişiminde otomatik yeniden zamanlama ve Android 13+ bildirim izni akışı.
+          - **Canlı Gemini 3.5/3.6 Modelleri & Akıllı Fallback:** `gemini-3.6-flash` / `gemini-3.5-flash` / `gemini-3.5-flash-lite` yönlendirmesi, `x-goog-api-key` başlığı, thought filtresi ve güvenlik engeli kontrolü.
+          - **Geliştirilmiş Türkçe Komut Ayrıştırıcı & SAF Klasör Filtresi:** `8'de`, `Akşam 9:30'da`, `gece 12`, ekli gün adları (`Cumaları`), çoklu kelime ve klasör yolu filtrelemesi, çakışmasız cache ve atomik veri senkronu.
+          - **Kalıcı Release İmza:** Sürüm güncellemeleri artık mevcut verileri silmeden doğrudan üstüne kurulur.
 
           #### Kurulum
           Yukarıdaki `.apk` dosyasını Android tabletinize indirip doğrudan kurabilirsiniz.

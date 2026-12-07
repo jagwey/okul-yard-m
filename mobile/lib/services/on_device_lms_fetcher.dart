@@ -57,7 +57,8 @@ Future<HttpResponseData> defaultDartIoHttpExecutor(
   Map<String, String> headers,
   String? body,
 ) async {
-  final client = HttpClient();
+  final client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 20);
   try {
     final req = await client.openUrl(method, uri);
     req.followRedirects = false;
@@ -65,8 +66,9 @@ Future<HttpResponseData> defaultDartIoHttpExecutor(
     if (body != null) {
       req.write(body);
     }
-    final resp = await req.close();
-    final respBody = await utf8.decodeStream(resp);
+    final resp = await req.close().timeout(const Duration(seconds: 90));
+    final respBody =
+        await utf8.decodeStream(resp).timeout(const Duration(seconds: 90));
     final outHeaders = <String, String>{};
     resp.headers.forEach((String name, List<String> values) {
       outHeaders[name.toLowerCase()] = values.join(', ');

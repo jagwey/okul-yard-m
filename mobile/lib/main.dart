@@ -13,6 +13,7 @@ import 'screens/settings_screen.dart';
 import 'screens/study_reader_screen.dart';
 import 'services/direct_gemini_client.dart';
 import 'services/direct_notebooklm_client.dart';
+import 'services/google_oauth_token_manager.dart';
 import 'services/local_tts_service.dart';
 import 'services/local_workspace_store.dart';
 import 'services/note_automation_service.dart';
@@ -57,7 +58,8 @@ class StudySyncApp extends StatefulWidget {
   State<StudySyncApp> createState() => _StudySyncAppState();
 }
 
-class _StudySyncAppState extends State<StudySyncApp> {
+class _StudySyncAppState extends State<StudySyncApp>
+    with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final LocalWorkspaceStore _store;
   late final SecureVault _vault;
@@ -66,6 +68,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
   late final DirectGeminiClient _geminiClient;
   late final DirectNotebookLmClient _notebookLmClient;
   late final DirectGoogleDriveClient _driveClient;
+  late final GoogleOAuthTokenManager _oauthManager;
   late final NoteAutomationRunner _automationRunner;
   late final OnDeviceLmsFetcher _lmsFetcher;
 
@@ -81,6 +84,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentTab = widget.initialTab;
     _store = LocalWorkspaceStore(backend: widget.storageBackend);
     _vault = widget.secureVault ?? MethodChannelSecureVault();
@@ -89,6 +93,10 @@ class _StudySyncAppState extends State<StudySyncApp> {
     _geminiClient = DirectGeminiClient(executor: widget.httpExecutor);
     _notebookLmClient = DirectNotebookLmClient(executor: widget.httpExecutor);
     _driveClient = DirectGoogleDriveClient(executor: widget.httpExecutor);
+    _oauthManager = GoogleOAuthTokenManager(
+      vault: _vault,
+      executor: widget.httpExecutor,
+    );
     _automationRunner = NoteAutomationRunner(
       store: _store,
       bridge: _bridge,
@@ -96,15 +104,43 @@ class _StudySyncAppState extends State<StudySyncApp> {
       geminiClient: _geminiClient,
       notebookLmClient: _notebookLmClient,
       driveClient: _driveClient,
+      oauthManager: _oauthManager,
     );
     _lmsFetcher = OnDeviceLmsFetcher(executor: widget.httpExecutor);
+    _bridge.setOnWorkspaceUpdatedFromBackground(
+      () => unawaited(_reloadFromDiskAndShared()),
+    );
     unawaited(_bootstrap());
   }
 
   @override
   void dispose() {
+    _bridge.setOnWorkspaceUpdatedFromBackground(null);
+    WidgetsBinding.instance.removeObserver(this);
     _schedulerTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_reloadFromDiskAndShared());
+    }
+  }
+
+  Future<void> _reloadFromDiskAndShared() async {
+    await _store.load();
+    final sharedPaths = await _bridge.consumeSharedFiles();
+    for (final String path in sharedPaths) {
+      final parsed = await _bridge.parseNoteFile(path);
+      if (parsed != null) {
+        final rec = await _store.upsertNote(parsed);
+        _activeNoteId = rec.notebook.notebookId;
+        _currentTab = 0;
+      }
+    }
+    if (!mounted) return;
+    setState(() {});
   }
 
   Future<void> _bootstrap() async {
@@ -174,7 +210,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
           '${rule.id}_${now.year}-${now.month}-${now.day}_${now.hour}:${now.minute}';
       if (_executedMinuteKeys.contains(runKey)) continue;
       _executedMinuteKeys.add(runKey);
-      final res = await _automationRunner.runRule(rule);
+      final res = await _automationRunner.runRule(rule, isScheduled: true);
       if (!mounted) return;
       if (res.lastImportedNoteId != null) {
         _activeNoteId = res.lastImportedNoteId;
@@ -264,6 +300,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
           vault: _vault,
           geminiClient: _geminiClient,
           notebookLmClient: _notebookLmClient,
+          oauthManager: _oauthManager,
           initialSelectedNoteId: _activeNoteId,
           onBundleReady: (StudyBundle saved) {
             if (!mounted) return;
@@ -312,6 +349,7 @@ class _StudySyncAppState extends State<StudySyncApp> {
           store: _store,
           vault: _vault,
           bridge: _bridge,
+          oauthManager: _oauthManager,
           onSettingsChanged: _refreshState,
           onDataChanged: _refreshState,
           onOpenAutomations: () => unawaited(_openAutomationsSheet()),

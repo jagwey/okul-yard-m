@@ -132,19 +132,89 @@ class DirectNotebookLmClient {
     required ParsedNotebook notebook,
     required List<ParsedPage> selectedPages,
     List<LmsAnnouncement> announcements = const <LmsAnnouncement>[],
+    Future<String?> Function()? onRefreshToken,
   }) async {
-    if (accessToken.trim().isEmpty) {
+    var currentToken = accessToken.trim();
+    if (currentToken.isEmpty && onRefreshToken != null) {
+      currentToken = (await onRefreshToken())?.trim() ?? '';
+    }
+    if (currentToken.isEmpty) {
       throw const NotebookLmException(
         'Gemini Notebook OAuth tokenı girilmedi. Ayarlar sekmesinden ekleyebilirsiniz.',
       );
     }
 
+    var refreshedOnce = false;
+
+    Future<HttpResponseData> executeAuth(
+      String method,
+      Uri uri,
+      String? body,
+    ) async {
+      var resp = await _executor(
+        method,
+        uri,
+        _headers(currentToken, projectId),
+        body,
+      );
+      final canRetryAuth = !refreshedOnce &&
+          onRefreshToken != null &&
+          (resp.statusCode == 401 ||
+              (resp.statusCode == 403 &&
+                  !resp.body.contains('WORKSPACE_ACCOUNT_NOT_SUPPORTED')));
+      if (canRetryAuth) {
+        refreshedOnce = true;
+        final nextToken = (await onRefreshToken())?.trim() ?? '';
+        if (nextToken.isNotEmpty) {
+          currentToken = nextToken;
+          resp = await _executor(
+            method,
+            uri,
+            _headers(currentToken, projectId),
+            body,
+          );
+        }
+      }
+      return resp;
+    }
+
     final course = notebook.effectiveCourseName;
-    final nb = await findOrCreateNotebook(
-      accessToken: accessToken,
-      displayName: course,
-      projectId: projectId,
+    final listResp = await executeAuth(
+      'GET',
+      Uri.parse('$_apiRoot/notebooks?pageSize=50'),
+      null,
     );
+    if (listResp.statusCode >= 400) {
+      throw _translateError(listResp.statusCode, listResp.body);
+    }
+    final listDecoded = jsonDecode(listResp.body) as Map<String, dynamic>;
+    final existing =
+        (listDecoded['notebooks'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+
+    Map<String, dynamic>? nb;
+    final targetLower = course.trim().toLowerCase();
+    for (final Map<String, dynamic> item in existing) {
+      final name =
+          (item['displayName'] ?? item['display_name'] ?? '').toString().trim();
+      if (name.toLowerCase() == targetLower) {
+        nb = item;
+        break;
+      }
+    }
+    if (nb == null) {
+      final createNbResp = await executeAuth(
+        'POST',
+        Uri.parse('$_apiRoot/notebooks'),
+        jsonEncode(<String, String>{'display_name': course.trim()}),
+      );
+      if (createNbResp.statusCode >= 400) {
+        throw _translateError(createNbResp.statusCode, createNbResp.body);
+      }
+      nb = jsonDecode(createNbResp.body) as Map<String, dynamic>;
+    }
+
     final nbName = nb['name']?.toString() ?? '';
     final nbId = nbName.contains('/') ? nbName.split('/').last : nbName;
 
@@ -153,12 +223,12 @@ class DirectNotebookLmClient {
       selectedPages,
       announcements,
     );
-    final createResp = await _executor(
+    final createResp = await executeAuth(
       'POST',
       Uri.parse('$_apiRoot/${nbName.replaceFirst(RegExp(r"^/"), "")}/sources'),
-      _headers(accessToken, projectId),
       jsonEncode(<String, dynamic>{
         'display_name': '$course — StudySync Notları',
+        'mime_type': 'text/markdown',
         'text_content': <String, String>{'content': markdown},
       }),
     );
@@ -173,10 +243,9 @@ class DirectNotebookLmClient {
     if (srcName.isNotEmpty && finalState != 'ACTIVE') {
       for (var attempt = 0; attempt < 8; attempt++) {
         await _sleep(const Duration(seconds: 1));
-        final pollResp = await _executor(
+        final pollResp = await executeAuth(
           'GET',
           Uri.parse('$_apiRoot/${srcName.replaceFirst(RegExp(r"^/"), "")}'),
-          _headers(accessToken, projectId),
           null,
         );
         if (pollResp.statusCode >= 400) break;
@@ -191,11 +260,17 @@ class DirectNotebookLmClient {
       selectedPages,
       announcements,
     );
+    final rawUrl =
+        (nb['webUri'] ?? nb['notebookUrl'] ?? nb['url'])?.toString().trim() ??
+            '';
+    final notebookUrl = rawUrl.isNotEmpty
+        ? rawUrl
+        : 'https://notebook.google/notebook/$nbId';
 
     return NotebookPushResult(
       notebookName: nbName,
       notebookId: nbId,
-      notebookUrl: 'https://notebook.google/notebook/$nbId',
+      notebookUrl: notebookUrl,
       sourceState: finalState,
       recommendedPrompt: prompt,
     );

@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/studysync_models.dart';
+import '../services/google_oauth_token_manager.dart';
 import '../services/local_workspace_store.dart';
 import '../services/secure_vault.dart';
 import '../services/share_and_saf_bridge.dart';
@@ -18,6 +19,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onSettingsChanged,
     required this.onDataChanged,
     this.onOpenAutomations,
+    this.oauthManager,
   });
 
   final LocalWorkspaceStore store;
@@ -26,6 +28,7 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback onSettingsChanged;
   final VoidCallback onDataChanged;
   final VoidCallback? onOpenAutomations;
+  final GoogleOAuthTokenManager? oauthManager;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -36,16 +39,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _notebookTokenCtrl = TextEditingController();
   final TextEditingController _gcpProjectCtrl = TextEditingController();
   final TextEditingController _driveTokenCtrl = TextEditingController();
+  final TextEditingController _oauthJsonCtrl = TextEditingController();
   final TextEditingController _companionUrlCtrl = TextEditingController();
 
+  late final GoogleOAuthTokenManager _oauthManager;
   bool _hideGemini = true;
   bool _hideToken = true;
   bool _hideDrive = true;
+  bool _hasRefreshCredentials = false;
   String? _statusMessage;
 
   @override
   void initState() {
     super.initState();
+    _oauthManager =
+        widget.oauthManager ?? GoogleOAuthTokenManager(vault: widget.vault);
     _companionUrlCtrl.text = widget.store.settings.companionServerUrl;
     _loadSecrets();
   }
@@ -56,6 +64,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _notebookTokenCtrl.dispose();
     _gcpProjectCtrl.dispose();
     _driveTokenCtrl.dispose();
+    _oauthJsonCtrl.dispose();
     _companionUrlCtrl.dispose();
     super.dispose();
   }
@@ -65,12 +74,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final n = await widget.vault.getSecret('gemini_notebook_token');
     final p = await widget.vault.getSecret('gcp_project_id');
     final d = await widget.vault.getSecret('google_drive_token');
+    final hasRefresh = await _oauthManager.hasRefreshCredentials();
     if (!mounted) return;
     setState(() {
       _geminiKeyCtrl.text = g ?? '';
       _notebookTokenCtrl.text = n ?? '';
       _gcpProjectCtrl.text = p ?? '';
       _driveTokenCtrl.text = d ?? '';
+      _hasRefreshCredentials = hasRefresh;
     });
   }
 
@@ -79,6 +90,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final n = _notebookTokenCtrl.text.trim();
     final p = _gcpProjectCtrl.text.trim();
     final d = _driveTokenCtrl.text.trim();
+    final oauthJson = _oauthJsonCtrl.text.trim();
     final url = _companionUrlCtrl.text.trim();
 
     if (g.isNotEmpty) {
@@ -102,6 +114,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await widget.vault.deleteSecret('google_drive_token');
     }
 
+    var msg = 'Anahtarlar cihaz içi Android Keystore kasasına kaydedildi.';
+    if (oauthJson.isNotEmpty) {
+      try {
+        final imported = await _oauthManager.importAuthorizedUserJson(oauthJson);
+        if (imported) {
+          final refreshedNotebook =
+              await widget.vault.getSecret('gemini_notebook_token');
+          final refreshedDrive =
+              await widget.vault.getSecret('google_drive_token');
+          final savedProject = await widget.vault.getSecret('gcp_project_id');
+          _notebookTokenCtrl.text = refreshedNotebook ?? '';
+          _driveTokenCtrl.text = refreshedDrive ?? '';
+          if (_gcpProjectCtrl.text.trim().isEmpty &&
+              savedProject != null &&
+              savedProject.trim().isNotEmpty) {
+            _gcpProjectCtrl.text = savedProject;
+          }
+          _oauthJsonCtrl.clear();
+          _hasRefreshCredentials = true;
+          msg =
+              'Anahtarlar kaydedildi ve Google OAuth otomatik yenileme etkinleştirildi.';
+        } else {
+          msg =
+              'Anahtarlar kaydedildi ancak OAuth JSON geçersiz (refresh_token ve client_id gerekli).';
+        }
+      } catch (e) {
+        msg = 'OAuth otomatik yenileme doğrulaması başarısız: $e';
+      }
+    }
+
     await widget.store.updateSettings(
       widget.store.settings.copyWith(companionServerUrl: url),
     );
@@ -109,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (mounted) {
       setState(() {
-        _statusMessage = 'Anahtarlar cihaz içi Android Keystore kasasına kaydedildi.';
+        _statusMessage = msg;
       });
     }
   }
@@ -401,6 +443,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   borderSide: BorderSide(color: ed.hairline),
                 ),
               ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('oauth-json-field'),
+              controller: _oauthJsonCtrl,
+              maxLines: 3,
+              decoration: InputDecoration(
+                labelText:
+                    'Google OAuth Otomatik Yenileme JSON (ADC / Refresh JSON)',
+                hintText:
+                    '{"client_id": "...", "client_secret": "...", "refresh_token": "..."}',
+                filled: true,
+                fillColor: ed.surface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: ed.hairline),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _hasRefreshCredentials ? ed.greenMark : ed.inkMuted,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _hasRefreshCredentials
+                      ? 'Otomatik yenileme aktif'
+                      : 'Henüz refresh JSON girilmedi',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: _hasRefreshCredentials
+                            ? ed.greenMark
+                            : ed.inkMuted,
+                      ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             TextField(

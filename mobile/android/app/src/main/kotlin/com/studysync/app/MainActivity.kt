@@ -1,19 +1,20 @@
 package com.studysync.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.provider.DocumentsContract
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
-import android.util.Base64
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -27,13 +28,9 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
-import java.security.KeyStore
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -44,17 +41,31 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL_TTS = "com.studysync/tts"
         private const val CHANNEL_AUTOMATION = "com.studysync/automation"
 
-        private const val KEY_ALIAS = "studysync_vault_aes_key"
-        private const val PREFS_NAME = "studysync_encrypted_vault"
-        private const val WORKSPACE_FILENAME = "studysync_workspace.json"
         private const val REQ_OPEN_TREE = 4102
         private const val REQ_OPEN_DOC = 4103
+        private const val REQ_NOTIF_PERM = 4104
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+        @Volatile
+        private var activeAutomationChannel: WeakReference<MethodChannel>? = null
+
+        fun notifyWorkspaceUpdated() {
+            val channel = activeAutomationChannel?.get() ?: return
+            mainHandler.post {
+                try {
+                    channel.invokeMethod("onWorkspaceUpdated", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val pendingSharedPaths: MutableList<String> = mutableListOf()
     private var pendingSafResult: MethodChannel.Result? = null
     private var pendingDocResult: MethodChannel.Result? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
+    private var automationChannel: MethodChannel? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -72,7 +83,7 @@ class MainActivity : FlutterActivity() {
                         if (key == null || value == null) {
                             result.error("INVALID_ARGS", "key ve value zorunludur", null)
                         } else {
-                            putEncryptedSecret(key, value)
+                            VaultCrypto.putSecret(this, key, value)
                             result.success(true)
                         }
                     }
@@ -81,16 +92,13 @@ class MainActivity : FlutterActivity() {
                         if (key == null) {
                             result.error("INVALID_ARGS", "key zorunludur", null)
                         } else {
-                            result.success(getEncryptedSecret(key))
+                            result.success(VaultCrypto.getSecret(this, key))
                         }
                     }
                     "deleteSecret" -> {
                         val key = call.argument<String>("key")
                         if (key != null) {
-                            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                                .edit()
-                                .remove(key)
-                                .apply()
+                            VaultCrypto.deleteSecret(this, key)
                         }
                         result.success(true)
                     }
@@ -103,12 +111,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "readWorkspaceJson" -> {
                         ioExecutor.execute {
-                            val file = File(filesDir, WORKSPACE_FILENAME)
-                            val content = if (file.exists()) {
-                                file.readText(Charsets.UTF_8)
-                            } else {
-                                null
-                            }
+                            val content = WorkspaceFileLock.readWorkspaceJson(this)
                             runOnUiThread { result.success(content) }
                         }
                     }
@@ -118,10 +121,7 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_ARGS", "json zorunludur", null)
                         } else {
                             ioExecutor.execute {
-                                val target = File(filesDir, WORKSPACE_FILENAME)
-                                val tmp = File(filesDir, "$WORKSPACE_FILENAME.tmp")
-                                tmp.writeText(json, Charsets.UTF_8)
-                                tmp.renameTo(target)
+                                WorkspaceFileLock.writeWorkspaceJson(this, json)
                                 runOnUiThread { result.success(true) }
                             }
                         }
@@ -180,6 +180,29 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "scanSafDirectoryEntries" -> {
+                        val treeUriStr = call.argument<String>("treeUri")
+                        val keyword = call.argument<String>("keyword") ?: ""
+                        if (treeUriStr.isNullOrBlank()) {
+                            result.success(emptyList<Map<String, Any>>())
+                        } else {
+                            ioExecutor.execute {
+                                val entries = AutomationScheduler.scanSafTreeEntries(
+                                    this,
+                                    Uri.parse(treeUriStr),
+                                    keyword
+                                ).map { entry ->
+                                    mapOf<String, Any>(
+                                        "path" to entry.cachePath,
+                                        "relativePath" to entry.relativePath,
+                                        "displayName" to entry.displayName,
+                                        "lastModified" to entry.lastModified
+                                    )
+                                }
+                                runOnUiThread { result.success(entries) }
+                            }
+                        }
+                    }
                     "saveTempFile" -> {
                         val filename = call.argument<String>("filename")
                         val bytesB64 = call.argument<String>("bytesBase64")
@@ -194,12 +217,19 @@ class MainActivity : FlutterActivity() {
                     }
                     "parseNoteFile" -> {
                         val filePath = call.argument<String>("filePath")
+                        val overrideTitle = call.argument<String>("overrideTitle")
+                        val stableKey = call.argument<String>("stableKey")
                         if (filePath.isNullOrBlank()) {
                             result.error("INVALID_ARGS", "filePath zorunludur", null)
                         } else {
                             ioExecutor.execute {
                                 try {
-                                    val json = NoteParserEngine.parseFileToJson(File(filePath), cacheDir)
+                                    val json = NoteParserEngine.parseFileToJson(
+                                        file = File(filePath),
+                                        cacheDir = cacheDir,
+                                        overrideTitle = overrideTitle,
+                                        stableKey = stableKey
+                                    )
                                     runOnUiThread { result.success(json) }
                                 } catch (e: Exception) {
                                     runOnUiThread {
@@ -273,26 +303,63 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_AUTOMATION)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "syncRules" -> {
-                        val rulesJson = call.argument<String>("rulesJson") ?: "[]"
-                        ioExecutor.execute {
-                            AutomationScheduler.syncRules(this, rulesJson)
-                            runOnUiThread { result.success(true) }
-                        }
+        val autoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_AUTOMATION)
+        automationChannel = autoChannel
+        activeAutomationChannel = WeakReference(autoChannel)
+        autoChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncRules" -> {
+                    val rulesJson = call.argument<String>("rulesJson") ?: "[]"
+                    ioExecutor.execute {
+                        AutomationScheduler.syncRules(this, rulesJson)
+                        runOnUiThread { result.success(true) }
                     }
-                    "cancelAll" -> {
-                        AutomationScheduler.cancelAllAlarms(this)
+                }
+                "cancelAll" -> {
+                    AutomationScheduler.cancelAllAlarms(this)
+                    result.success(true)
+                }
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        pendingNotifPermResult?.success(false)
+                        pendingNotifPermResult = result
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF_PERM)
+                    } else {
                         result.success(true)
                     }
-                    else -> result.notImplemented()
                 }
+                "canScheduleExactAlarms" -> {
+                    result.success(AutomationScheduler.canScheduleExactAlarms(this))
+                }
+                "openExactAlarmSettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                            startActivity(fallback)
+                        }
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
             }
+        }
     }
 
     override fun onDestroy() {
+        if (activeAutomationChannel?.get() === automationChannel) {
+            activeAutomationChannel = null
+        }
+        automationChannel = null
         tts?.stop()
         tts?.shutdown()
         ioExecutor.shutdown()
@@ -303,6 +370,20 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShareIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF_PERM) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val callback = pendingNotifPermResult
+            pendingNotifPermResult = null
+            callback?.success(granted)
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -369,36 +450,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun scanSafTree(treeUri: Uri): List<String> {
-        val results = mutableListOf<String>()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri,
-            DocumentsContract.getTreeDocumentId(treeUri)
-        )
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
-        )
-        try {
-            contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val docId = cursor.getString(0)
-                    val displayName = cursor.getString(1) ?: ""
-                    val mime = cursor.getString(2) ?: ""
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                    val lower = displayName.lowercase(Locale.ROOT)
-                    if (lower.endsWith(".nsa") || lower.endsWith(".pdf") || lower.endsWith(".goodnotes")) {
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        copyUriToCache(docUri, "saf_notes", displayName)?.let { results.add(it) }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return results
-    }
-
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
@@ -450,50 +501,6 @@ class MainActivity : FlutterActivity() {
             }
         }
         return uri.lastPathSegment
-    }
-
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGen.init(spec)
-        return keyGen.generateKey()
-    }
-
-    private fun putEncryptedSecret(key: String, plaintext: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putString(key, encoded)
-            .apply()
-    }
-
-    private fun getEncryptedSecret(key: String): String? {
-        val stored = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(key, null) ?: return null
-        val parts = stored.split(":")
-        if (parts.size != 2) return null
-        return try {
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun showLmsLoginDialog(
@@ -643,6 +650,8 @@ class MainActivity : FlutterActivity() {
                 )
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = WebViewClient()
             }
             root.addView(bar)

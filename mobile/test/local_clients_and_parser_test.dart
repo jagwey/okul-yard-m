@@ -4,9 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:studysync_mobile/models/studysync_models.dart';
 import 'package:studysync_mobile/services/direct_gemini_client.dart';
 import 'package:studysync_mobile/services/direct_notebooklm_client.dart';
+import 'package:studysync_mobile/services/google_oauth_token_manager.dart';
 import 'package:studysync_mobile/services/local_bundle_parser.dart';
 import 'package:studysync_mobile/services/local_math_verifier.dart';
 import 'package:studysync_mobile/services/on_device_lms_fetcher.dart';
+import 'package:studysync_mobile/services/secure_vault.dart';
 
 ParsedNotebook _sampleNotebook({bool heavy = true}) {
   return ParsedNotebook(
@@ -137,7 +139,8 @@ det(A - lambda I) = 0
   });
 
   group('DirectGeminiClient', () {
-    test('routes heavy notes to gemini-2.5-pro and parses response', () async {
+    test('routes heavy notes to gemini-3.6-flash and parses response',
+        () async {
       Uri? capturedUri;
       final client = DirectGeminiClient(
         executor: (
@@ -176,10 +179,13 @@ det(A - lambda I) = 0
         selectedPages: nb.pages,
       );
 
-      expect(capturedUri.toString(), contains('gemini-2.5-pro:generateContent'));
+      expect(
+        capturedUri.toString(),
+        contains('gemini-3.6-flash:generateContent'),
+      );
       expect(bundle.courseName, 'Lineer Cebir');
       expect(bundle.feynmanSummary.first, 'Özdeğer özet cümlesi');
-      expect(bundle.provider, contains('gemini-2.5-pro'));
+      expect(bundle.provider, contains('gemini-3.6-flash'));
     });
 
     test('throws DirectGeminiException when API key is missing', () async {
@@ -192,6 +198,139 @@ det(A - lambda I) = 0
           selectedPages: nb.pages,
         ),
         throwsA(isA<DirectGeminiException>()),
+      );
+    });
+
+    test(
+        'sends x-goog-api-key header, filters thought parts, and falls back to gemini-3.5-flash on 429',
+        () async {
+      final calledUris = <Uri>[];
+      final capturedHeaders = <Map<String, String>>[];
+      final client = DirectGeminiClient(
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          calledUris.add(uri);
+          capturedHeaders.add(headers);
+          if (uri.toString().contains('gemini-3.6-flash')) {
+            return const HttpResponseData(
+              statusCode: 429,
+              body: '{"error":"RESOURCE_EXHAUSTED"}',
+            );
+          }
+          return HttpResponseData(
+            statusCode: 200,
+            body: jsonEncode(<String, dynamic>{
+              'candidates': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'finishReason': 'STOP',
+                  'content': <String, dynamic>{
+                    'parts': <Map<String, dynamic>>[
+                      <String, dynamic>{
+                        'thought': true,
+                        'text': 'İç düşünme süreci...',
+                      },
+                      <String, dynamic>{
+                        'text': jsonEncode(<String, dynamic>{
+                          'feynman_summary': <String>['Flash yedek özeti'],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+        },
+      );
+
+      final nb = _sampleNotebook(heavy: true);
+      final bundle = await client.synthesize(
+        apiKey: 'AIzaHeaderKey',
+        notebook: nb,
+        selectedPages: nb.pages,
+      );
+
+      expect(calledUris.length, 2);
+      expect(
+        calledUris.first.toString(),
+        contains('gemini-3.6-flash:generateContent'),
+      );
+      expect(calledUris.first.toString(), isNot(contains('key=')));
+      expect(
+        calledUris.last.toString(),
+        contains('gemini-3.5-flash:generateContent'),
+      );
+      expect(capturedHeaders.first['x-goog-api-key'], 'AIzaHeaderKey');
+      expect(bundle.provider, 'gemini_api (gemini-3.5-flash)');
+      expect(bundle.feynmanSummary, <String>['Flash yedek özeti']);
+    });
+
+    test('throws descriptive Turkish DirectGeminiException on SAFETY block',
+        () async {
+      final clientBlock = DirectGeminiClient(
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          return HttpResponseData(
+            statusCode: 200,
+            body: jsonEncode(<String, dynamic>{
+              'promptFeedback': <String, dynamic>{'blockReason': 'SAFETY'},
+              'candidates': <dynamic>[],
+            }),
+          );
+        },
+      );
+
+      final nb = _sampleNotebook(heavy: false);
+      await expectLater(
+        () => clientBlock.synthesize(
+          apiKey: 'AIzaTest',
+          notebook: nb,
+          selectedPages: nb.pages,
+        ),
+        throwsA(
+          predicate<DirectGeminiException>(
+            (DirectGeminiException e) => e.message.contains('SAFETY'),
+          ),
+        ),
+      );
+
+      final clientFinish = DirectGeminiClient(
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          return HttpResponseData(
+            statusCode: 200,
+            body: jsonEncode(<String, dynamic>{
+              'candidates': <Map<String, dynamic>>[
+                <String, dynamic>{'finishReason': 'SAFETY'},
+              ],
+            }),
+          );
+        },
+      );
+
+      await expectLater(
+        () => clientFinish.synthesize(
+          apiKey: 'AIzaTest',
+          notebook: nb,
+          selectedPages: nb.pages,
+        ),
+        throwsA(
+          predicate<DirectGeminiException>(
+            (DirectGeminiException e) => e.message.contains('SAFETY'),
+          ),
+        ),
       );
     });
   });
@@ -280,6 +419,165 @@ det(A - lambda I) = 0
             (NotebookLmException e) => e.message.contains('@gmail.com'),
           ),
         ),
+      );
+    });
+
+    test('sends mime_type text/markdown, uses webUri, and retries once after 401 refresh',
+        () async {
+      var listAttempts = 0;
+      Map<String, dynamic>? capturedSourcePayload;
+      final client = DirectNotebookLmClient(
+        sleepFn: (_) async {},
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          final path = uri.path;
+          if (method == 'GET' && path.endsWith('/v1/notebooks')) {
+            listAttempts++;
+            if (headers['Authorization'] == 'Bearer ya29.expired') {
+              return const HttpResponseData(
+                statusCode: 401,
+                body: 'UNAUTHENTICATED',
+              );
+            }
+            return const HttpResponseData(
+              statusCode: 200,
+              body: '{"notebooks": [{"name": "notebooks/nb-77", "displayName": "Lineer Cebir", "webUri": "https://notebooklm.google.com/notebook/nb-77"}]}',
+            );
+          }
+          if (method == 'POST' && path.endsWith('/sources')) {
+            capturedSourcePayload =
+                jsonDecode(body ?? '{}') as Map<String, dynamic>;
+            return const HttpResponseData(
+              statusCode: 200,
+              body:
+                  '{"name": "notebooks/nb-77/sources/src-9", "state": "ACTIVE"}',
+            );
+          }
+          return const HttpResponseData(statusCode: 404, body: 'Not Found');
+        },
+      );
+
+      final nb = _sampleNotebook();
+      var refreshCalls = 0;
+      final res = await client.pushNote(
+        accessToken: 'ya29.expired',
+        notebook: nb,
+        selectedPages: nb.pages,
+        onRefreshToken: () async {
+          refreshCalls++;
+          return 'ya29.fresh';
+        },
+      );
+
+      expect(listAttempts, 2);
+      expect(refreshCalls, 1);
+      expect(capturedSourcePayload?['mime_type'], 'text/markdown');
+      expect(res.notebookUrl, 'https://notebooklm.google.com/notebook/nb-77');
+      expect(res.sourceState, 'ACTIVE');
+    });
+  });
+
+  group('GoogleOAuthTokenManager', () {
+    test('imports authorized_user JSON, stores project id, and refreshes tokens',
+        () async {
+      final vault = InMemorySecureVault();
+      var now = DateTime.utc(2026, 12, 7, 12, 0);
+      var tokenRequests = 0;
+      String? lastBody;
+      Map<String, String>? lastHeaders;
+
+      final manager = GoogleOAuthTokenManager(
+        vault: vault,
+        nowFn: () => now,
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          tokenRequests++;
+          lastHeaders = headers;
+          lastBody = body;
+          return HttpResponseData(
+            statusCode: 200,
+            body: jsonEncode(<String, dynamic>{
+              'access_token': 'ya29.token_$tokenRequests',
+              'expires_in': 3600,
+            }),
+          );
+        },
+      );
+
+      final ok = await manager.importAuthorizedUserJson(
+        jsonEncode(<String, dynamic>{
+          'client_id': 'client-123.apps.googleusercontent.com',
+          'client_secret': 'sec-456',
+          'refresh_token': '1//refresh-789',
+          'quota_project_id': 'studysync-proj',
+        }),
+      );
+
+      expect(ok, isTrue);
+      expect(tokenRequests, 1);
+      expect(
+        lastHeaders?['Content-Type'],
+        'application/x-www-form-urlencoded',
+      );
+      expect(lastBody, contains('grant_type=refresh_token'));
+      expect(lastBody, contains('client_id=client-123.apps.googleusercontent.com'));
+      expect(await manager.hasRefreshCredentials(), isTrue);
+      expect(await vault.getSecret('gemini_notebook_token'), 'ya29.token_1');
+      expect(await vault.getSecret('google_drive_token'), 'ya29.token_1');
+      expect(await vault.getSecret('gcp_project_id'), 'studysync-proj');
+
+      // Cached token returned while expiry > 2 min in future
+      now = now.add(const Duration(minutes: 30));
+      final cached = await manager.getValidAccessToken(
+        fallbackTokenKey: 'google_drive_token',
+      );
+      expect(cached, 'ya29.token_1');
+      expect(tokenRequests, 1);
+
+      // Refreshes automatically when within 2 minutes of expiry
+      now = now.add(const Duration(minutes: 29));
+      final refreshed = await manager.getValidAccessToken(
+        fallbackTokenKey: 'google_drive_token',
+      );
+      expect(refreshed, 'ya29.token_2');
+      expect(tokenRequests, 2);
+      expect(await vault.getSecret('gemini_notebook_token'), 'ya29.token_2');
+    });
+
+    test('returns false on invalid JSON and throws GoogleOAuthException on HTTP 400',
+        () async {
+      final vault = InMemorySecureVault();
+      final manager = GoogleOAuthTokenManager(
+        vault: vault,
+        executor: (
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          String? body,
+        ) async {
+          return const HttpResponseData(
+            statusCode: 400,
+            body: '{"error":"invalid_grant"}',
+          );
+        },
+      );
+
+      expect(await manager.importAuthorizedUserJson('not-json'), isFalse);
+      expect(await manager.importAuthorizedUserJson('{"client_id":"only"}'), isFalse);
+
+      await expectLater(
+        () => manager.importAuthorizedUserJson(
+          '{"client_id":"cid","refresh_token":"rtok"}',
+        ),
+        throwsA(isA<GoogleOAuthException>()),
       );
     });
   });

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -65,8 +67,24 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
   final Set<int> _weekdays = <int>{1, 2, 3, 4, 5, 6, 7};
 
   bool _busy = false;
+  bool _canScheduleExactAlarms = true;
   String? _statusMessage;
   bool _statusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_initPermissions());
+  }
+
+  Future<void> _initPermissions() async {
+    await widget.bridge.requestNotificationPermission();
+    final exact = await widget.bridge.canScheduleExactAlarms();
+    if (!mounted) return;
+    setState(() {
+      _canScheduleExactAlarms = exact;
+    });
+  }
 
   @override
   void dispose() {
@@ -95,11 +113,14 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
     }
 
     final rule = AutomationCommandParser.parse(text);
+    await widget.bridge.requestNotificationPermission();
     await widget.store.upsertAutomation(rule);
     await _syncAndNotify();
+    final exact = await widget.bridge.canScheduleExactAlarms();
     _commandCtrl.clear();
     if (mounted) {
       setState(() {
+        _canScheduleExactAlarms = exact;
         _statusIsError = false;
         _statusMessage =
             '${rule.name} (${rule.scheduleLabel}) otomasyonu kaydedildi.';
@@ -132,12 +153,15 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
       enabled: true,
     );
 
+    await widget.bridge.requestNotificationPermission();
     await widget.store.upsertAutomation(rule);
     await _syncAndNotify();
+    final exact = await widget.bridge.canScheduleExactAlarms();
     _keywordCtrl.clear();
     _nameCtrl.clear();
     if (mounted) {
       setState(() {
+        _canScheduleExactAlarms = exact;
         _showManualForm = false;
         _statusIsError = false;
         _statusMessage = '${rule.name} (${rule.scheduleLabel}) eklendi.';
@@ -221,6 +245,44 @@ class _AutomationsSheetState extends State<AutomationsSheet> {
             'Belirlediğin saatte cihaz klasöründen (SAF) veya Google Drive GoodNotes yedeğinden yalnızca seçtiğin dersin notlarını otomatik toplar.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
+          if (!_canScheduleExactAlarms) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: ed.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border(
+                  left: BorderSide(color: ed.amberMark, width: 3),
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'Tam saatinde arka plan taraması için tam alarm izni gerekiyor.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    key: const Key('exact-alarm-settings-btn'),
+                    onPressed: () async {
+                      await widget.bridge.openExactAlarmSettings();
+                      final exact =
+                          await widget.bridge.canScheduleExactAlarms();
+                      if (mounted) {
+                        setState(() {
+                          _canScheduleExactAlarms = exact;
+                        });
+                      }
+                    },
+                    child: const Text('Tam Alarm İzni'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           Row(
             children: <Widget>[

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/studysync_models.dart';
 import '../services/direct_gemini_client.dart';
 import '../services/direct_notebooklm_client.dart';
+import '../services/google_oauth_token_manager.dart';
 import '../services/local_bundle_parser.dart';
 import '../services/local_workspace_store.dart';
 import '../services/secure_vault.dart';
@@ -26,6 +27,7 @@ class NotesWorkspaceScreen extends StatefulWidget {
     required this.onOpenSettings,
     this.onOpenAutomations,
     this.initialSelectedNoteId,
+    this.oauthManager,
   });
 
   final LocalWorkspaceStore store;
@@ -42,6 +44,7 @@ class NotesWorkspaceScreen extends StatefulWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback? onOpenAutomations;
   final String? initialSelectedNoteId;
+  final GoogleOAuthTokenManager? oauthManager;
 
   @override
   State<NotesWorkspaceScreen> createState() => _NotesWorkspaceScreenState();
@@ -167,11 +170,21 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
         );
       }
 
-      final paths = await widget.bridge.scanSafDirectory(treeUri);
+      final entries = await widget.bridge.scanSafDirectoryEntries(treeUri);
       var importedCount = 0;
       String? lastImportedId;
-      for (final String p in paths) {
-        final parsed = await widget.bridge.parseNoteFile(p);
+      for (final SafScannedFile entry in entries) {
+        final strippedTitle = entry.displayName
+            .replaceFirst(
+              RegExp(r'\.(pdf|goodnotes|nsa)$', caseSensitive: false),
+              '',
+            )
+            .trim();
+        final parsed = await widget.bridge.parseNoteFile(
+          entry.path,
+          overrideTitle: strippedTitle.isEmpty ? null : strippedTitle,
+          stableKey: entry.relativePath,
+        );
         if (parsed != null) {
           final rec = await widget.store.upsertNote(parsed);
           lastImportedId = rec.notebook.notebookId;
@@ -265,17 +278,8 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
   }
 
   Future<void> _pushToNotebookLm(SavedNoteRecord record) async {
-    final token = await widget.vault.getSecret('gemini_notebook_token');
-    if (token == null || token.trim().isEmpty) {
-      _setStatus(
-        'NotebookLM OAuth2 token ayarlı değil. Ayarlar sekmesinden token ekleyebilir veya "Web\'de Aç" ile notu panoya kopyalayabilirsiniz.',
-        isError: true,
-        needsSettings: true,
-      );
-      return;
-    }
-    final projectId = await widget.vault.getSecret('gcp_project_id');
-
+    final oauthManager =
+        widget.oauthManager ?? GoogleOAuthTokenManager(vault: widget.vault);
     setState(() {
       _busy = true;
       _statusMessage = null;
@@ -283,6 +287,18 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
     });
 
     try {
+      final token = await oauthManager.getValidAccessToken(
+        fallbackTokenKey: GoogleOAuthTokenManager.notebookTokenKey,
+      );
+      if (token == null || token.trim().isEmpty) {
+        _setStatus(
+          'NotebookLM OAuth2 token ayarlı değil. Ayarlar sekmesinden token ekleyebilir veya "Web\'de Aç" ile notu panoya kopyalayabilirsiniz.',
+          isError: true,
+          needsSettings: true,
+        );
+        return;
+      }
+      final projectId = await widget.vault.getSecret('gcp_project_id');
       final nb = record.notebook;
       final diff = widget.store.previewDiff(nb);
       final pagesToSend =
@@ -294,6 +310,13 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
         notebook: nb,
         selectedPages: pagesToSend,
         announcements: widget.store.announcements,
+        onRefreshToken: () async {
+          if (!await oauthManager.hasRefreshCredentials()) return null;
+          return oauthManager.getValidAccessToken(
+            fallbackTokenKey: GoogleOAuthTokenManager.notebookTokenKey,
+            forceRefresh: true,
+          );
+        },
       );
 
       await Clipboard.setData(ClipboardData(text: res.recommendedPrompt));
@@ -314,6 +337,8 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
       if (clip.trim().isNotEmpty) {
         await widget.onOpenPasteSheet(notebook: nb, initialText: clip);
       }
+    } on GoogleOAuthException catch (e) {
+      _setStatus(e.message, isError: true, needsSettings: true);
     } on NotebookLmException catch (e) {
       _setStatus(e.message, isError: true);
     } catch (e) {
@@ -860,7 +885,11 @@ class _NotesWorkspaceScreenState extends State<NotesWorkspaceScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    '${ann.role.turkishLabel}: $detail',
+                                    detail.toLowerCase().startsWith(
+                                          '${ann.role.turkishLabel.toLowerCase()}:',
+                                        )
+                                        ? detail
+                                        : '${ann.role.turkishLabel}: $detail',
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodyMedium

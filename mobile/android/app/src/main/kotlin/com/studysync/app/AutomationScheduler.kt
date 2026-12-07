@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.util.Base64
 import org.json.JSONArray
@@ -14,10 +15,19 @@ import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.Locale
 
+data class SafScanEntry(
+    val cachePath: String,
+    val relativePath: String,
+    val displayName: String,
+    val lastModified: Long
+)
+
 object AutomationScheduler {
     const val AUTOMATIONS_FILENAME = "studysync_automations.json"
     const val ACTION_RUN_AUTOMATION = "com.studysync.app.ACTION_RUN_AUTOMATION"
     const val EXTRA_RULE_ID = "rule_id"
+
+    private val whitespaceRegex = Regex("\\s+")
 
     fun normalizeTurkish(input: String): String {
         val sb = StringBuilder(input.length)
@@ -39,11 +49,35 @@ object AutomationScheduler {
         val trimmed = keywordFilter.trim()
         if (trimmed.isEmpty()) return true
         val normTarget = normalizeTurkish(relativePath)
-        val tokens = trimmed.split(',', ';', '|')
-            .map { normalizeTurkish(it.trim()) }
+        val groups = trimmed.split(',', ';', '|')
+            .map { it.trim() }
             .filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return true
-        return tokens.any { tok -> normTarget.contains(tok) }
+        if (groups.isEmpty()) return true
+        return groups.any { group ->
+            val words = group.split(whitespaceRegex)
+                .map { normalizeTurkish(it.trim()) }
+                .filter { it.isNotEmpty() }
+            if (words.isEmpty()) return@any false
+            val multiCharWords = words.filter { it.length >= 2 }
+            val effectiveWords = if (multiCharWords.isNotEmpty()) multiCharWords else words
+            effectiveWords.all { word -> normTarget.contains(word) }
+        }
+    }
+
+    fun scanSafTreeEntries(
+        context: Context,
+        treeUri: Uri,
+        keywordFilter: String = "",
+        maxDepth: Int = 4
+    ): List<SafScanEntry> {
+        val results = mutableListOf<SafScanEntry>()
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            return results
+        }
+        traverseTree(context, treeUri, rootDocId, "", keywordFilter, 0, maxDepth, results)
+        return results
     }
 
     fun scanSafTreeRecursive(
@@ -52,14 +86,7 @@ object AutomationScheduler {
         keywordFilter: String = "",
         maxDepth: Int = 4
     ): List<String> {
-        val results = mutableListOf<String>()
-        val rootDocId = try {
-            DocumentsContract.getTreeDocumentId(treeUri)
-        } catch (_: Exception) {
-            return results
-        }
-        traverseTree(context, treeUri, rootDocId, "", keywordFilter, 0, maxDepth, results)
-        return results
+        return scanSafTreeEntries(context, treeUri, keywordFilter, maxDepth).map { it.cachePath }
     }
 
     private fun traverseTree(
@@ -70,14 +97,15 @@ object AutomationScheduler {
         keywordFilter: String,
         depth: Int,
         maxDepth: Int,
-        out: MutableList<String>
+        out: MutableList<SafScanEntry>
     ) {
         if (depth > maxDepth) return
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         try {
             context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
@@ -85,6 +113,7 @@ object AutomationScheduler {
                     val childId = cursor.getString(0) ?: continue
                     val displayName = cursor.getString(1) ?: ""
                     val mime = cursor.getString(2) ?: ""
+                    val lastModified = if (!cursor.isNull(3)) cursor.getLong(3) else 0L
                     val relPath = if (relPrefix.isEmpty()) displayName else "$relPrefix/$displayName"
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
@@ -105,7 +134,23 @@ object AutomationScheduler {
                     if (lower.endsWith(".nsa") || lower.endsWith(".pdf") || lower.endsWith(".goodnotes")) {
                         if (!matchesKeyword(relPath, keywordFilter)) continue
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                        copyDocUriToCache(context, docUri, "saf_notes", displayName)?.let { out.add(it) }
+                        copyDocUriToCache(
+                            context = context,
+                            uri = docUri,
+                            folder = "saf_notes",
+                            displayName = displayName,
+                            uniqueKey = childId,
+                            lastModified = lastModified
+                        )?.let { cachePath ->
+                            out.add(
+                                SafScanEntry(
+                                    cachePath = cachePath,
+                                    relativePath = relPath,
+                                    displayName = displayName,
+                                    lastModified = lastModified
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -117,15 +162,28 @@ object AutomationScheduler {
         context: Context,
         uri: Uri,
         folder: String,
-        displayName: String
+        displayName: String,
+        uniqueKey: String? = null,
+        lastModified: Long = 0L
     ): String? {
         val safeName = File(displayName).name
+        val destName = if (!uniqueKey.isNullOrBlank()) {
+            "${uniqueKey.hashCode().toUInt().toString(16)}_$safeName"
+        } else {
+            safeName
+        }
         val destDir = File(context.cacheDir, folder).apply { mkdirs() }
-        val destFile = File(destDir, safeName)
+        val destFile = File(destDir, destName)
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output)
+                }
+            } ?: return null
+            if (lastModified > 0L) {
+                try {
+                    destFile.setLastModified(lastModified)
+                } catch (_: Exception) {
                 }
             }
             destFile.absolutePath
@@ -147,6 +205,13 @@ object AutomationScheduler {
         }
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return false
+        return alarmManager.canScheduleExactAlarms()
+    }
+
     fun syncRules(context: Context, rulesJson: String) {
         val prevArray = loadSavedRules(context)
         cancelAllAlarms(context, prevArray)
@@ -154,7 +219,10 @@ object AutomationScheduler {
         val file = File(context.filesDir, AUTOMATIONS_FILENAME)
         val tmp = File(context.filesDir, "$AUTOMATIONS_FILENAME.tmp")
         tmp.writeText(rulesJson, Charsets.UTF_8)
-        tmp.renameTo(file)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
 
         val array = try {
             JSONArray(rulesJson)
@@ -211,7 +279,19 @@ object AutomationScheduler {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val triggerAt = computeNextTriggerMillis(ruleObj)
         val pi = buildPendingIntent(context, id, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (alarmManager.canScheduleExactAlarms()) {
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } catch (_: SecurityException) {
+                    alarmManager.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 60_000L, pi)
+                }
+            } else {
+                alarmManager.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 60_000L, pi)
+            }
+        } else {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
     }
 
     fun computeNextTriggerMillis(ruleObj: JSONObject): Long {
